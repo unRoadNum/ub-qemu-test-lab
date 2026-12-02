@@ -1,0 +1,49 @@
+# QEMU and kernel source trees
+/linux/
+/linux-*/
+/kernel/
+/kernel-*/
+/qemu-*/
+linux-[0-9]*/
+qemu-[0-9]*/
+
+# rpmbuild and RPM packages
+rpmbuild/
+*.rpm
+
+# Disk images
+*.qcow2
+*.raw
+*.img
+*.iso
+*.vdi
+*.vmdk
+
+# Logs
+*.log
+dmesg*
+
+# Build directories, objects, and binaries
+build/
+out/
+dist/
+target/
+*.o
+*.a
+*.so
+*.so.*
+*.ko
+*.exe
+*.dll
+*.bin
+
+# Temporary files
+*~
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak
+*.orig
+*.rej
