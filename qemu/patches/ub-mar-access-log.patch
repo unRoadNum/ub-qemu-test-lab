@@ -1,0 +1,335 @@
+diff -ru orig/hw/arm/virt.c new/hw/arm/virt.c
+--- a/hw/arm/virt.c
++++ b/hw/arm/virt.c
+@@ -1784,6 +1784,9 @@
+     /*
+      * sysbus mmio 3..7: drain stubs at the five firmware decode_addr values.
+      * +0x24 is writable, +0x28 reads 1 (drain complete). No UBA translation.
++     * sysbus mmio 8..12: logging-only 64 KiB slices at MAR_DECODE_OFFSET.
++     * sysbus mmio 13: ext_reg log at base + 0xe800000.
++     * sysbus mmio 14: VIRT_UB_MEM_CC I/O log (DECODE_ERROR, not RAM).
+      */
+     {
+         const uint64_t ba_off[] = {
+@@ -1798,6 +1801,31 @@
+             sysbus_mmio_map(SYS_BUS_DEVICE(ubc), 3 + i, addr);
+             qemu_log("MAR%u drain stub at 0x%" HWADDR_PRIx "\n", i, addr);
+         }
++        for (i = 0; i < MAR_NUM_ONE_UDIE; i++) {
++            hwaddr addr = base + ba_off[i] + MAR_DECODE_OFFSET;
++
++            sysbus_mmio_map(SYS_BUS_DEVICE(ubc), 8 + i, addr);
++            qemu_log("ub-mar-log: MAR%u decode log at 0x%" HWADDR_PRIx
++                     " size 0x%x\n", i, addr, MAR_DECODE_LOG_SIZE);
++        }
++        {
++            hwaddr addr = base + UMMU_OFFSET + UB_MEM_REG_BASE;
++
++            sysbus_mmio_map(SYS_BUS_DEVICE(ubc), 13, addr);
++            qemu_log("ub-mar-log: ext_reg log at 0x%" HWADDR_PRIx
++                     " size 0x%x\n", addr, UMMU_EXT_REG_SIZE);
++        }
++        if (vms->highmem_ub_mem_cc) {
++            ubc_state = BUS_CONTROLLER(ubc);
++            ubc_state->mem_cc_log.base = vms->memmap[VIRT_UB_MEM_CC].base;
++            sysbus_mmio_map(SYS_BUS_DEVICE(ubc), 14,
++                            vms->memmap[VIRT_UB_MEM_CC].base);
++            qemu_log("ub-mar-log: mem_cc log at 0x%" HWADDR_PRIx
++                     " size 0x%" HWADDR_PRIx
++                     " (I/O, DECODE_ERROR, not RAM)\n",
++                     vms->memmap[VIRT_UB_MEM_CC].base,
++                     vms->memmap[VIRT_UB_MEM_CC].size);
++        }
+     }
+     mmio_alias = g_new0(MemoryRegion, 1);
+     /* here get inited memory_region by index 3, ub controller io_mmio */
+diff -ru orig/hw/ub/ub_ubc.c new/hw/ub/ub_ubc.c
+--- a/hw/ub/ub_ubc.c
++++ b/hw/ub/ub_ubc.c
+@@ -114,6 +114,7 @@
+ 
+ #define DRAIN_ENABLE_REG_OFFSET 0x24
+ #define DRAIN_STATE_REG_OFFSET  0x28
++#define UB_MAR_LOG_PREFIX "ub-mar-log"
+ 
+ /* Guest hi_mem_drain_start() writel()s +0x24; hi_mem_drain_state() readb()s +0x28. */
+ static uint64_t ub_mar_drain_read(void *opaque, hwaddr addr, unsigned size)
+@@ -123,19 +124,24 @@
+     unsigned i;
+ 
+     if (addr + size > MAR_DRAIN_REG_SIZE) {
++        qemu_log("%s: drain%u read off=0x%" HWADDR_PRIx " size=%u val=0x0 (oob)\n",
++                 UB_MAR_LOG_PREFIX, d->index, addr, size);
+         return 0;
+     }
+     if (addr == DRAIN_STATE_REG_OFFSET) {
+-        return 1;
+-    }
+-    for (i = 0; i < size; i++) {
+-        val |= ((uint64_t)d->regs[addr + i]) << (8 * i);
+-    }
+-    if (addr < DRAIN_STATE_REG_OFFSET && addr + size > DRAIN_STATE_REG_OFFSET) {
+-        unsigned off = DRAIN_STATE_REG_OFFSET - addr;
+-        val &= ~((uint64_t)0xff << (8 * off));
+-        val |= (uint64_t)1 << (8 * off);
++        val = 1;
++    } else {
++        for (i = 0; i < size; i++) {
++            val |= ((uint64_t)d->regs[addr + i]) << (8 * i);
++        }
++        if (addr < DRAIN_STATE_REG_OFFSET && addr + size > DRAIN_STATE_REG_OFFSET) {
++            unsigned off = DRAIN_STATE_REG_OFFSET - addr;
++            val &= ~((uint64_t)0xff << (8 * off));
++            val |= (uint64_t)1 << (8 * off);
++        }
+     }
++    qemu_log("%s: drain%u read off=0x%" HWADDR_PRIx " size=%u val=0x%lx\n",
++             UB_MAR_LOG_PREFIX, d->index, addr, size, val);
+     return val;
+ }
+ 
+@@ -145,6 +151,8 @@
+     unsigned i;
+ 
+     if (addr + size > MAR_DRAIN_REG_SIZE) {
++        qemu_log("%s: drain%u write off=0x%" HWADDR_PRIx " size=%u val=0x%lx (oob)\n",
++                 UB_MAR_LOG_PREFIX, d->index, addr, size, val);
+         return;
+     }
+     for (i = 0; i < size; i++) {
+@@ -152,8 +160,123 @@
+     }
+     /* Drain completes immediately so a subsequent poll will not stall. */
+     d->regs[DRAIN_STATE_REG_OFFSET] = 1;
++    qemu_log("%s: drain%u write off=0x%" HWADDR_PRIx " size=%u val=0x%lx\n",
++             UB_MAR_LOG_PREFIX, d->index, addr, size, val);
++}
++
++static uint64_t ub_mar_logwin_read(void *opaque, hwaddr addr, unsigned size)
++{
++    UbMarLogWin *w = opaque;
++    uint64_t val = 0;
++    unsigned i;
++
++    if (addr + size < addr || addr + size > w->size) {
++        if (w->index >= 0) {
++            qemu_log("%s: decode%u read off=0x%" HWADDR_PRIx
++                     " size=%u val=0x0 (oob)\n",
++                     UB_MAR_LOG_PREFIX, w->index, addr, size);
++        } else {
++            qemu_log("%s: ext_reg read off=0x%" HWADDR_PRIx
++                     " size=%u val=0x0 (oob)\n",
++                     UB_MAR_LOG_PREFIX, addr, size);
++        }
++        return 0;
++    }
++    for (i = 0; i < size; i++) {
++        val |= ((uint64_t)w->buf[addr + i]) << (8 * i);
++    }
++    if (w->index >= 0) {
++        qemu_log("%s: decode%u read off=0x%" HWADDR_PRIx " size=%u val=0x%lx\n",
++                 UB_MAR_LOG_PREFIX, w->index, addr, size, val);
++    } else {
++        qemu_log("%s: ext_reg read off=0x%" HWADDR_PRIx " size=%u val=0x%lx\n",
++                 UB_MAR_LOG_PREFIX, addr, size, val);
++    }
++    return val;
++}
++
++static void ub_mar_logwin_write(void *opaque, hwaddr addr, uint64_t val,
++                                unsigned size)
++{
++    UbMarLogWin *w = opaque;
++    unsigned i;
++
++    if (addr + size < addr || addr + size > w->size) {
++        if (w->index >= 0) {
++            qemu_log("%s: decode%u write off=0x%" HWADDR_PRIx
++                     " size=%u val=0x%lx (oob)\n",
++                     UB_MAR_LOG_PREFIX, w->index, addr, size, val);
++        } else {
++            qemu_log("%s: ext_reg write off=0x%" HWADDR_PRIx
++                     " size=%u val=0x%lx (oob)\n",
++                     UB_MAR_LOG_PREFIX, addr, size, val);
++        }
++        return;
++    }
++    for (i = 0; i < size; i++) {
++        w->buf[addr + i] = (val >> (8 * i)) & 0xff;
++    }
++    if (w->index >= 0) {
++        qemu_log("%s: decode%u write off=0x%" HWADDR_PRIx " size=%u val=0x%lx\n",
++                 UB_MAR_LOG_PREFIX, w->index, addr, size, val);
++    } else {
++        qemu_log("%s: ext_reg write off=0x%" HWADDR_PRIx " size=%u val=0x%lx\n",
++                 UB_MAR_LOG_PREFIX, addr, size, val);
++    }
++}
++
++static const MemoryRegionOps ub_mar_logwin_ops = {
++    .read = ub_mar_logwin_read,
++    .write = ub_mar_logwin_write,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++    .valid = {
++        .min_access_size = 1,
++        .max_access_size = 8,
++    },
++    .impl = {
++        .min_access_size = 1,
++        .max_access_size = 8,
++    },
++};
++
++/* I/O-and-error only: log the guest PA, do not translate, still abort. */
++static MemTxResult ub_mar_mem_cc_read(void *opaque, hwaddr addr, uint64_t *data,
++                                      unsigned size, MemTxAttrs attrs)
++{
++    UbMarMemCcLog *m = opaque;
++    uint64_t pa = m->base + addr;
++
++    qemu_log("%s: mem_cc read pa=0x%lx size=%u\n",
++             UB_MAR_LOG_PREFIX, (unsigned long)pa, size);
++    *data = 0;
++    return MEMTX_DECODE_ERROR;
++}
++
++static MemTxResult ub_mar_mem_cc_write(void *opaque, hwaddr addr, uint64_t data,
++                                       unsigned size, MemTxAttrs attrs)
++{
++    UbMarMemCcLog *m = opaque;
++    uint64_t pa = m->base + addr;
++
++    qemu_log("%s: mem_cc write pa=0x%lx size=%u val=0x%lx\n",
++             UB_MAR_LOG_PREFIX, (unsigned long)pa, size, (unsigned long)data);
++    return MEMTX_DECODE_ERROR;
+ }
+ 
++static const MemoryRegionOps ub_mar_mem_cc_log_ops = {
++    .read_with_attrs = ub_mar_mem_cc_read,
++    .write_with_attrs = ub_mar_mem_cc_write,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++    .valid = {
++        .min_access_size = 1,
++        .max_access_size = 8,
++    },
++    .impl = {
++        .min_access_size = 1,
++        .max_access_size = 8,
++    },
++};
++
+ static const MemoryRegionOps ub_mar_drain_ops = {
+     .read = ub_mar_drain_read,
+     .write = ub_mar_drain_write,
+@@ -217,6 +340,7 @@
+     for (i = 0; i < MAR_NUM_ONE_UDIE; i++) {
+         char *dname = g_strdup_printf("ub-mar%u-drain", i);
+ 
++        s->drain[i].index = i;
+         memset(s->drain[i].regs, 0, sizeof(s->drain[i].regs));
+         s->drain[i].regs[DRAIN_STATE_REG_OFFSET] = 1;
+         memory_region_init_io(&s->drain[i].mem, OBJECT(s), &ub_mar_drain_ops,
+@@ -225,6 +349,42 @@
+         g_free(dname);
+     }
+ 
++    /*
++     * sysbus mmio 8..12: logging-only 64 KiB slices at MAR_DECODE_OFFSET.
++     * Backing store only so a probe is visible; no table walk or translation.
++     */
++    for (i = 0; i < MAR_NUM_ONE_UDIE; i++) {
++        char *dname = g_strdup_printf("ub-mar%u-decode-log", i);
++
++        s->decode_log[i].index = i;
++        s->decode_log[i].size = MAR_DECODE_LOG_SIZE;
++        s->decode_log[i].buf = g_malloc0(MAR_DECODE_LOG_SIZE);
++        memory_region_init_io(&s->decode_log[i].mem, OBJECT(s),
++                              &ub_mar_logwin_ops, &s->decode_log[i],
++                              dname, MAR_DECODE_LOG_SIZE);
++        sysbus_init_mmio(sysdev, &s->decode_log[i].mem);
++        g_free(dname);
++    }
++
++    /* sysbus mmio 13: ext_reg at base + 0xe800000, size UMMU_EXT_REG_SIZE. */
++    s->ext_reg_log.index = -1;
++    s->ext_reg_log.size = UMMU_EXT_REG_SIZE;
++    s->ext_reg_log.buf = g_malloc0(UMMU_EXT_REG_SIZE);
++    memory_region_init_io(&s->ext_reg_log.mem, OBJECT(s),
++                          &ub_mar_logwin_ops, &s->ext_reg_log,
++                          "ub-mar-ext-reg-log", UMMU_EXT_REG_SIZE);
++    sysbus_init_mmio(sysdev, &s->ext_reg_log.mem);
++
++    /*
++     * sysbus mmio 14: VIRT_UB_MEM_CC I/O log window, UB_MEM_SPACE_SIZE.
++     * Returns MEMTX_DECODE_ERROR so memcpy still SIGBUS. Not RAM.
++     */
++    s->mem_cc_log.base = 0;
++    memory_region_init_io(&s->mem_cc_log.mem, OBJECT(s),
++                          &ub_mar_mem_cc_log_ops, &s->mem_cc_log,
++                          "ub-mar-mem-cc-log", UB_MEM_SPACE_SIZE);
++    sysbus_init_mmio(sysdev, &s->mem_cc_log.mem);
++
+     s->bus = ub_register_root_bus(dev, name, &s->io_mmio);
+     ub_save_ubc_list(s);
+     g_free(name);
+@@ -235,10 +395,18 @@
+ {
+     BusControllerState *s = BUS_CONTROLLER(dev);
+     SysBusDevice *sysdev = SYS_BUS_DEVICE(dev);
++    int i;
++
+     g_free(sysdev->parent_obj.id);
+     QLIST_REMOVE(s, node);
+     ub_unregister_root_bus(s->bus);
+     ub_reg_free(dev);
++    for (i = 0; i < MAR_NUM_ONE_UDIE; i++) {
++        g_free(s->decode_log[i].buf);
++        s->decode_log[i].buf = NULL;
++    }
++    g_free(s->ext_reg_log.buf);
++    s->ext_reg_log.buf = NULL;
+     ub_bus_instance_guid_unlock(s->ubc_dev);
+ }
+ 
+diff -ru orig/include/hw/ub/ub_ubc.h new/include/hw/ub/ub_ubc.h
+--- a/include/hw/ub/ub_ubc.h
++++ b/include/hw/ub/ub_ubc.h
+@@ -25,12 +25,27 @@
+ #include "hw/ub/ub_bus.h"
+ 
+ #define MAR_DRAIN_REG_SIZE 64
++#define MAR_DECODE_LOG_SIZE 0x10000 /* one 64 KiB slice at MAR_DECODE_OFFSET */
+ 
+ typedef struct UbMarDrain {
+     MemoryRegion mem;
+     uint8_t regs[MAR_DRAIN_REG_SIZE];
++    int index;
+ } UbMarDrain;
+ 
++/* Logging-only window with a backing store; not a decoder/UBA walk. */
++typedef struct UbMarLogWin {
++    MemoryRegion mem;
++    uint8_t *buf;
++    uint32_t size;
++    int index;
++} UbMarLogWin;
++
++typedef struct UbMarMemCcLog {
++    MemoryRegion mem;
++    uint64_t base;
++} UbMarMemCcLog;
++
+ #define TYPE_BUS_CONTROLLER_DEV "ubc"
+ OBJECT_DECLARE_TYPE(BusControllerDev, BusControllerDevClass, BUS_CONTROLLER_DEV)
+ 
+@@ -61,6 +76,10 @@
+     uint32_t mmio_size;
+     /* 64-byte drain stubs at each MAR decode_addr; not a decoder/UBA map. */
+     UbMarDrain drain[MAR_NUM_ONE_UDIE];
++    /* Logging-only: MAR_DECODE_OFFSET slices, ext_reg, VIRT_UB_MEM_CC. */
++    UbMarLogWin decode_log[MAR_NUM_ONE_UDIE];
++    UbMarLogWin ext_reg_log;
++    UbMarMemCcLog mem_cc_log;
+     bool mig_enabled;
+     HiMsgqInfo msgq;
+     BusControllerDev *ubc_dev;

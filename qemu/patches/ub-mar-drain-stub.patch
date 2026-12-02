@@ -1,0 +1,153 @@
+diff -ru orig/hw/arm/virt.c new/hw/arm/virt.c
+--- a/hw/arm/virt.c
++++ b/hw/arm/virt.c
+@@ -1781,6 +1781,24 @@
+     /* sysbus_mmio_map get inited memory_region by index 1, fm_msgq_reg_mem */
+     sysbus_mmio_map(SYS_BUS_DEVICE(ubc), 1,
+                     vms->memmap[VIRT_UBC_BASE_REG].base + FM_MSGQ_REG_OFFSET);
++    /*
++     * sysbus mmio 3..7: drain stubs at the five firmware decode_addr values.
++     * +0x24 is writable, +0x28 reads 1 (drain complete). No UBA translation.
++     */
++    {
++        const uint64_t ba_off[] = {
++            BA0_OFFSET, BA1_OFFSET, BA2_OFFSET, BA3_OFFSET, BA4_OFFSET,
++        };
++        hwaddr base = vms->memmap[VIRT_UBC_BASE_REG].base;
++        int i;
++
++        for (i = 0; i < MAR_NUM_ONE_UDIE; i++) {
++            hwaddr addr = base + ba_off[i] + MAR_OFFSET;
++
++            sysbus_mmio_map(SYS_BUS_DEVICE(ubc), 3 + i, addr);
++            qemu_log("MAR%u drain stub at 0x%" HWADDR_PRIx "\n", i, addr);
++        }
++    }
+     mmio_alias = g_new0(MemoryRegion, 1);
+     /* here get inited memory_region by index 3, ub controller io_mmio */
+     mmio_reg = sysbus_mmio_get_region(SYS_BUS_DEVICE(ubc), 2);
+diff -ru orig/hw/ub/ub_ubc.c new/hw/ub/ub_ubc.c
+--- a/hw/ub/ub_ubc.c
++++ b/hw/ub/ub_ubc.c
+@@ -112,6 +112,62 @@
+     .endianness = DEVICE_LITTLE_ENDIAN,
+ };
+ 
++#define DRAIN_ENABLE_REG_OFFSET 0x24
++#define DRAIN_STATE_REG_OFFSET  0x28
++
++/* Guest hi_mem_drain_start() writel()s +0x24; hi_mem_drain_state() readb()s +0x28. */
++static uint64_t ub_mar_drain_read(void *opaque, hwaddr addr, unsigned size)
++{
++    UbMarDrain *d = opaque;
++    uint64_t val = 0;
++    unsigned i;
++
++    if (addr + size > MAR_DRAIN_REG_SIZE) {
++        return 0;
++    }
++    if (addr == DRAIN_STATE_REG_OFFSET) {
++        return 1;
++    }
++    for (i = 0; i < size; i++) {
++        val |= ((uint64_t)d->regs[addr + i]) << (8 * i);
++    }
++    if (addr < DRAIN_STATE_REG_OFFSET && addr + size > DRAIN_STATE_REG_OFFSET) {
++        unsigned off = DRAIN_STATE_REG_OFFSET - addr;
++        val &= ~((uint64_t)0xff << (8 * off));
++        val |= (uint64_t)1 << (8 * off);
++    }
++    return val;
++}
++
++static void ub_mar_drain_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
++{
++    UbMarDrain *d = opaque;
++    unsigned i;
++
++    if (addr + size > MAR_DRAIN_REG_SIZE) {
++        return;
++    }
++    for (i = 0; i < size; i++) {
++        d->regs[addr + i] = (val >> (8 * i)) & 0xff;
++    }
++    /* Drain completes immediately so a subsequent poll will not stall. */
++    d->regs[DRAIN_STATE_REG_OFFSET] = 1;
++}
++
++static const MemoryRegionOps ub_mar_drain_ops = {
++    .read = ub_mar_drain_read,
++    .write = ub_mar_drain_write,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++    .valid = {
++        .min_access_size = 1,
++        .max_access_size = 4,
++    },
++    .impl = {
++        .min_access_size = 1,
++        .max_access_size = 4,
++    },
++};
++
+ static void ub_reg_alloc(DeviceState *dev)
+ {
+     BusControllerState *s = BUS_CONTROLLER(dev);
+@@ -138,6 +194,7 @@
+     SysBusDevice *sysdev = SYS_BUS_DEVICE(dev);
+     static uint8_t NO = 0;
+     char *name = g_strdup_printf("ubus.%u", NO);
++    int i;
+ 
+     sysdev->parent_obj.id = g_strdup_printf("ubc.%u", NO++);
+     /* for msgq reg */
+@@ -153,6 +210,21 @@
+     memory_region_init(&s->io_mmio, OBJECT(s), "UB_MMIO", UINT64_MAX);
+     sysbus_init_mmio(sysdev, &s->io_mmio);
+ 
++    /*
++     * sysbus mmio 3..7: 64-byte drain stubs, one per MAR decode_addr.
++     * Mapped later in create_ub() at base + BAn + MAR_OFFSET.
++     */
++    for (i = 0; i < MAR_NUM_ONE_UDIE; i++) {
++        char *dname = g_strdup_printf("ub-mar%u-drain", i);
++
++        memset(s->drain[i].regs, 0, sizeof(s->drain[i].regs));
++        s->drain[i].regs[DRAIN_STATE_REG_OFFSET] = 1;
++        memory_region_init_io(&s->drain[i].mem, OBJECT(s), &ub_mar_drain_ops,
++                              &s->drain[i], dname, MAR_DRAIN_REG_SIZE);
++        sysbus_init_mmio(sysdev, &s->drain[i].mem);
++        g_free(dname);
++    }
++
+     s->bus = ub_register_root_bus(dev, name, &s->io_mmio);
+     ub_save_ubc_list(s);
+     g_free(name);
+diff -ru orig/include/hw/ub/ub_ubc.h new/include/hw/ub/ub_ubc.h
+--- a/include/hw/ub/ub_ubc.h
++++ b/include/hw/ub/ub_ubc.h
+@@ -21,8 +21,16 @@
+ #include "hw/sysbus.h"
+ #include "qom/object.h"
+ #include "hw/ub/hisi/ubc.h"
++#include "hw/ub/hisi/ub_mem.h"
+ #include "hw/ub/ub_bus.h"
+ 
++#define MAR_DRAIN_REG_SIZE 64
++
++typedef struct UbMarDrain {
++    MemoryRegion mem;
++    uint8_t regs[MAR_DRAIN_REG_SIZE];
++} UbMarDrain;
++
+ #define TYPE_BUS_CONTROLLER_DEV "ubc"
+ OBJECT_DECLARE_TYPE(BusControllerDev, BusControllerDevClass, BUS_CONTROLLER_DEV)
+ 
+@@ -51,6 +59,8 @@
+     uint8_t *fm_msgq_reg;
+     MemoryRegion io_mmio; /* ub mmio hpa memory region */
+     uint32_t mmio_size;
++    /* 64-byte drain stubs at each MAR decode_addr; not a decoder/UBA map. */
++    UbMarDrain drain[MAR_NUM_ONE_UDIE];
+     bool mig_enabled;
+     HiMsgqInfo msgq;
+     BusControllerDev *ubc_dev;
