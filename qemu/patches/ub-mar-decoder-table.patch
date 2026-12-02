@@ -1,0 +1,759 @@
+diff -ruN a/hmp-commands.hx b/hmp-commands.hx
+--- a/hmp-commands.hx
++++ b/hmp-commands.hx
+@@ -1823,6 +1823,48 @@
+ ERST
+ 
+     {
++        .name       = "ub-decoder-add",
++        .args_type  = "hpa_base:l,size:l,uba:l,dcna:l,tokenid:l,mar_id:l?,decoder_id:l?",
++        .params     = "hpa_base size uba dcna tokenid [mar_id] [decoder_id]",
++        .help       = "add a UB Memory Decoder entry (local HPA range -> UBA, dest CNA, tokenid)",
++        .cmd        = hmp_ub_decoder_add,
++    },
++
++SRST
++``ub-decoder-add`` *hpa_base* *size* *uba* *dcna* *tokenid* [*mar_id*] [*decoder_id*]
++  Program a UB Memory Decoder table entry. *hpa_base* and *size* are the
++  local HPA range (the same PA ``obmm_import`` later mmaps in the MAR
++  window). The entry stores *uba*, destination CNA, and *tokenid*.
++  *mar_id* and *decoder_id* are optional bookkeeping (CC uses decoder 0).
++ERST
++
++    {
++        .name       = "ub-decoder-del",
++        .args_type  = "handle:l",
++        .params     = "handle",
++        .help       = "delete a UB Memory Decoder entry by handle",
++        .cmd        = hmp_ub_decoder_del,
++    },
++
++SRST
++``ub-decoder-del`` *handle*
++  Remove the Decoder table entry returned by ``ub-decoder-add``.
++ERST
++
++    {
++        .name       = "ub-decoder-query",
++        .args_type  = "",
++        .params     = "",
++        .help       = "list UB Memory Decoder table entries",
++        .cmd        = hmp_ub_decoder_query,
++    },
++
++SRST
++``ub-decoder-query``
++  List the currently programmed UB Memory Decoder table entries.
++ERST
++
++    {
+         .name       = "info",
+         .args_type  = "item:s?",
+         .params     = "[subcommand]",
+diff -ruN a/hw/arm/virt.c b/hw/arm/virt.c
+--- a/hw/arm/virt.c
++++ b/hw/arm/virt.c
+@@ -1786,7 +1786,7 @@
+      * +0x24 is writable, +0x28 reads 1 (drain complete). No UBA translation.
+      * sysbus mmio 8..12: logging-only 64 KiB slices at MAR_DECODE_OFFSET.
+      * sysbus mmio 13: ext_reg log at base + 0xe800000.
+-     * sysbus mmio 14: VIRT_UB_MEM_CC I/O log (DECODE_ERROR, not RAM).
++     * sysbus mmio 14: VIRT_UB_MEM_CC I/O (decoder table, miss=DECODE_ERROR).
+      */
+     {
+         const uint64_t ba_off[] = {
+@@ -1822,7 +1822,7 @@
+                             vms->memmap[VIRT_UB_MEM_CC].base);
+             qemu_log("ub-mar-log: mem_cc log at 0x%" HWADDR_PRIx
+                      " size 0x%" HWADDR_PRIx
+-                     " (I/O, DECODE_ERROR, not RAM)\n",
++                     " (I/O, decoder table, miss=DECODE_ERROR, not RAM)\n",
+                      vms->memmap[VIRT_UB_MEM_CC].base,
+                      vms->memmap[VIRT_UB_MEM_CC].size);
+         }
+diff -ruN a/hw/ub/meson.build b/hw/ub/meson.build
+--- a/hw/ub/meson.build
++++ b/hw/ub/meson.build
+@@ -2,6 +2,7 @@
+ ub_ss.add(files(
+   'ub.c',
+   'ub_ubc.c',
++  'ub_decoder.c',
+   'ub_endp.c',
+   'ub_ummu.c',
+   'ub_config.c',
+diff -ruN a/hw/ub/ub.c b/hw/ub/ub.c
+--- a/hw/ub/ub.c
++++ b/hw/ub/ub.c
+@@ -1273,6 +1273,65 @@
+     return *(uint32_t *)(udev->config + offset);
+ }
+ 
++static uint32_t ub_dev_get_primary_cna(UBDevice *dev)
++{
++    uint64_t emulated_offset;
++    ConfigNetAddrInfo *net_addr_info;
++
++    if (!dev || !dev->config) {
++        return 0xffffffff;
++    }
++    emulated_offset = ub_cfg_offset_to_emulated_offset(UB_CFG0_BASIC_NA_INFO_START, true);
++    net_addr_info = (ConfigNetAddrInfo *)(dev->config + emulated_offset);
++    return net_addr_info->primary_cna;
++}
++
++static bool ub_dev_has_port_cna(UBDevice *dev, uint32_t cna)
++{
++    uint16_t i;
++
++    if (!dev || !dev->config) {
++        return false;
++    }
++    for (i = 0; i < dev->port.port_num; i++) {
++        uint64_t offset = UB_PORT_SLICE_START + (uint64_t)i * UB_PORT_SZ;
++        uint64_t emulated_offset = ub_cfg_offset_to_emulated_offset(offset, true);
++        ConfigPortBasic *port_basic = (ConfigPortBasic *)(dev->config + emulated_offset);
++
++        if (port_basic->port_cna == cna) {
++            return true;
++        }
++    }
++    return false;
++}
++
++/* Look up a device in this QEMU by entity (primary) or port CNA. */
++UBDevice *ub_find_device_by_cna_any(uint32_t cna)
++{
++    BusControllerState *s;
++    UBDevice *dev;
++
++    QLIST_FOREACH(s, &ub_bus_controllers, node) {
++        if (s->ubc_dev) {
++            dev = UB_DEVICE(s->ubc_dev);
++            if (ub_dev_get_primary_cna(dev) == cna ||
++                ub_dev_has_port_cna(dev, cna)) {
++                return dev;
++            }
++        }
++        if (!s->bus) {
++            continue;
++        }
++        QLIST_FOREACH(dev, &s->bus->devices, node) {
++            if (ub_dev_get_primary_cna(dev) == cna ||
++                ub_dev_has_port_cna(dev, cna)) {
++                return dev;
++            }
++        }
++    }
++    return NULL;
++}
++
+ enum UbDeviceType ub_dev_get_type(UBDevice *udev)
+ {
+     uint64_t offset;
+diff -ruN a/hw/ub/ub_decoder.c b/hw/ub/ub_decoder.c
+--- a/hw/ub/ub_decoder.c
++++ b/hw/ub/ub_decoder.c
+@@ -0,0 +1,321 @@
++/*
++ * Copyright (c) Huawei Technologies Co., Ltd. 2023-2024. All rights reserved.
++ * Lab extension: monitor-programmed UB Memory Decoder table + MAR lookup.
++ *
++ * This program is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; either version 2 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program; if not, see <http://www.gnu.org/licenses/>.
++ */
++#include "qemu/osdep.h"
++#include "qemu/log.h"
++#include "qemu/error-report.h"
++#include "qapi/error.h"
++#include "qapi/qmp/qdict.h"
++#include "monitor/monitor.h"
++#include "monitor/hmp.h"
++#include "exec/address-spaces.h"
++#include "hw/ub/ub.h"
++#include "hw/ub/ub_ummu.h"
++#include "hw/ub/ub_decoder.h"
++
++/*
++ * Programmable Decoder table. Entries are not hard-coded: a later minimal
++ * UBM (or an experimenter) writes them with ub-decoder-add. Lookup is by
++ * the local HPA, which is the same PA obmm_import mmaps in the MAR window.
++ *
++ * Example only (do not bake these into the model):
++ *   ub-decoder-add 0x40000000000 0x200000 0xffffffe00000 0xc 66 0 0
++ */
++#define UB_DECODER_MAX_ENTRIES 64
++
++typedef struct UbDecoderEntry {
++    bool valid;
++    uint32_t handle;
++    uint64_t hpa_base;
++    uint64_t size;
++    uint64_t uba;
++    uint32_t dest_cna;
++    uint32_t tokenid;
++    int32_t mar_id;
++    int32_t decoder_id;
++} UbDecoderEntry;
++
++static UbDecoderEntry ub_decoder_table[UB_DECODER_MAX_ENTRIES];
++static uint32_t ub_decoder_next_handle = 1;
++
++static UbDecoderEntry *ub_decoder_find_by_pa(uint64_t pa)
++{
++    int i;
++
++    for (i = 0; i < UB_DECODER_MAX_ENTRIES; i++) {
++        if (!ub_decoder_table[i].valid) {
++            continue;
++        }
++        if (pa >= ub_decoder_table[i].hpa_base &&
++            pa < ub_decoder_table[i].hpa_base + ub_decoder_table[i].size) {
++            return &ub_decoder_table[i];
++        }
++    }
++    return NULL;
++}
++
++static bool ub_decoder_ranges_overlap(uint64_t a, uint64_t asz,
++                                      uint64_t b, uint64_t bsz)
++{
++    return a < b + bsz && b < a + asz;
++}
++
++static int ub_decoder_add_entry(uint64_t hpa_base, uint64_t size, uint64_t uba,
++                                uint32_t dest_cna, uint32_t tokenid,
++                                int32_t mar_id, int32_t decoder_id,
++                                Error **errp)
++{
++    UbDecoderEntry *slot = NULL;
++    UBDevice *dev;
++    int i;
++
++    if (size == 0) {
++        error_setg(errp, "size must be non-zero");
++        return -1;
++    }
++    if (hpa_base + size < hpa_base) {
++        error_setg(errp, "hpa_base + size overflows");
++        return -1;
++    }
++    if (tokenid > 0xfffff) {
++        error_setg(errp, "tokenid 0x%x exceeds 20 bits", tokenid);
++        return -1;
++    }
++
++    for (i = 0; i < UB_DECODER_MAX_ENTRIES; i++) {
++        if (ub_decoder_table[i].valid &&
++            ub_decoder_ranges_overlap(hpa_base, size,
++                                      ub_decoder_table[i].hpa_base,
++                                      ub_decoder_table[i].size)) {
++            error_setg(errp,
++                       "range [0x%" PRIx64 ",0x%" PRIx64 ") overlaps handle %u",
++                       hpa_base, hpa_base + size, ub_decoder_table[i].handle);
++            return -1;
++        }
++        if (!slot && !ub_decoder_table[i].valid) {
++            slot = &ub_decoder_table[i];
++        }
++    }
++    if (!slot) {
++        error_setg(errp, "decoder table is full (%d entries)",
++                   UB_DECODER_MAX_ENTRIES);
++        return -1;
++    }
++
++    /* Warn only: enum may not have assigned the CNA yet. Access-time check is strict. */
++    dev = ub_find_device_by_cna_any(dest_cna);
++    if (!dev) {
++        qemu_log("%s: add warning: dest CNA 0x%x is not visible in this QEMU yet\n",
++                 UB_DECODER_LOG_PREFIX, dest_cna);
++    }
++
++    slot->valid = true;
++    slot->handle = ub_decoder_next_handle++;
++    slot->hpa_base = hpa_base;
++    slot->size = size;
++    slot->uba = uba;
++    slot->dest_cna = dest_cna;
++    slot->tokenid = tokenid;
++    slot->mar_id = mar_id;
++    slot->decoder_id = decoder_id;
++
++    qemu_log("%s: add handle=%u hpa=0x%" PRIx64 " size=0x%" PRIx64
++             " uba=0x%" PRIx64 " dcna=0x%x tokenid=%u mar_id=%d decoder_id=%d\n",
++             UB_DECODER_LOG_PREFIX, slot->handle, hpa_base, size, uba,
++             dest_cna, tokenid, mar_id, decoder_id);
++    return (int)slot->handle;
++}
++
++static int ub_decoder_del_entry(uint32_t handle, Error **errp)
++{
++    int i;
++
++    for (i = 0; i < UB_DECODER_MAX_ENTRIES; i++) {
++        if (ub_decoder_table[i].valid &&
++            ub_decoder_table[i].handle == handle) {
++            qemu_log("%s: del handle=%u hpa=0x%" PRIx64 " size=0x%" PRIx64 "\n",
++                     UB_DECODER_LOG_PREFIX, handle,
++                     ub_decoder_table[i].hpa_base, ub_decoder_table[i].size);
++            memset(&ub_decoder_table[i], 0, sizeof(ub_decoder_table[i]));
++            return 0;
++        }
++    }
++    error_setg(errp, "no decoder entry with handle %u", handle);
++    return -1;
++}
++
++MemTxResult ub_decoder_mem_cc_rw(uint64_t pa, uint64_t *data, unsigned size,
++                                 MemTxAttrs attrs, bool is_write)
++{
++    UbDecoderEntry *ent;
++    uint64_t off;
++    uint64_t done;
++    uint8_t buf[8];
++    unsigned i;
++    bool logged_hit = false;
++
++    if (size == 0 || size > sizeof(buf)) {
++        qemu_log("%s: bad size=%u pa=0x%" PRIx64 "\n",
++                 UB_DECODER_LOG_PREFIX, size, pa);
++        if (!is_write && data) {
++            *data = 0;
++        }
++        return MEMTX_DECODE_ERROR;
++    }
++
++    ent = ub_decoder_find_by_pa(pa);
++    if (!ent || pa + size < pa || pa + size > ent->hpa_base + ent->size) {
++        qemu_log("%s: miss pa=0x%" PRIx64 " size=%u %s\n",
++                 UB_DECODER_LOG_PREFIX, pa, size,
++                 is_write ? "write" : "read");
++        if (!is_write && data) {
++            *data = 0;
++        }
++        return MEMTX_DECODE_ERROR;
++    }
++
++    if (is_write) {
++        for (i = 0; i < size; i++) {
++            buf[i] = (*data >> (8 * i)) & 0xff;
++        }
++    }
++
++    off = pa - ent->hpa_base;
++    done = 0;
++    while (done < size) {
++        uint64_t uba = ent->uba + off + done;
++        hwaddr gpa = 0;
++        uint64_t mask = 0;
++        unsigned chunk;
++        MemTxResult tx;
++        int r;
++
++        r = ummu_loopback_translate(ent->dest_cna, ent->tokenid, uba,
++                                    &gpa, &mask);
++        if (r) {
++            qemu_log("%s: ummu-fail pa=0x%" PRIx64 " uba=0x%" PRIx64
++                     " dcna=0x%x tokenid=%u ret=%d\n",
++                     UB_DECODER_LOG_PREFIX, pa + done, uba,
++                     ent->dest_cna, ent->tokenid, r);
++            if (!is_write && data) {
++                *data = 0;
++            }
++            return MEMTX_DECODE_ERROR;
++        }
++
++        chunk = size - done;
++        if ((uba & mask) + chunk - 1 > mask) {
++            chunk = (unsigned)((mask + 1) - (uba & mask));
++        }
++
++        if (!logged_hit) {
++            qemu_log("%s: hit pa=0x%" PRIx64 " size=%u hpa=0x%" PRIx64
++                     " uba=0x%" PRIx64 " dcna=0x%x tokenid=%u gpa=0x%"
++                     HWADDR_PRIx " %s\n",
++                     UB_DECODER_LOG_PREFIX, pa, size, ent->hpa_base,
++                     uba, ent->dest_cna, ent->tokenid, gpa,
++                     is_write ? "write" : "read");
++            logged_hit = true;
++        }
++
++        tx = address_space_rw(&address_space_memory, gpa, attrs,
++                              buf + done, chunk, is_write);
++        if (tx != MEMTX_OK) {
++            qemu_log("%s: ram-fail pa=0x%" PRIx64 " gpa=0x%" HWADDR_PRIx
++                     " tx=%u\n",
++                     UB_DECODER_LOG_PREFIX, pa + done, gpa, tx);
++            if (!is_write && data) {
++                *data = 0;
++            }
++            return tx;
++        }
++        done += chunk;
++    }
++
++    if (!is_write && data) {
++        *data = 0;
++        for (i = 0; i < size; i++) {
++            *data |= ((uint64_t)buf[i]) << (8 * i);
++        }
++    }
++    return MEMTX_OK;
++}
++
++void hmp_ub_decoder_add(Monitor *mon, const QDict *qdict)
++{
++    uint64_t hpa_base = qdict_get_int(qdict, "hpa_base");
++    uint64_t size = qdict_get_int(qdict, "size");
++    uint64_t uba = qdict_get_int(qdict, "uba");
++    uint32_t dcna = (uint32_t)qdict_get_int(qdict, "dcna");
++    uint32_t tokenid = (uint32_t)qdict_get_int(qdict, "tokenid");
++    int32_t mar_id = (int32_t)qdict_get_try_int(qdict, "mar_id", -1);
++    int32_t decoder_id = (int32_t)qdict_get_try_int(qdict, "decoder_id", 0);
++    Error *local_err = NULL;
++    int handle;
++
++    handle = ub_decoder_add_entry(hpa_base, size, uba, dcna, tokenid,
++                                  mar_id, decoder_id, &local_err);
++    if (handle < 0) {
++        hmp_handle_error(mon, local_err);
++        return;
++    }
++    monitor_printf(mon,
++                   "ub-decoder: added handle=%d hpa=0x%" PRIx64
++                   " size=0x%" PRIx64 " uba=0x%" PRIx64
++                   " dcna=0x%x tokenid=%u mar_id=%d decoder_id=%d\n",
++                   handle, hpa_base, size, uba, dcna, tokenid,
++                   mar_id, decoder_id);
++}
++
++void hmp_ub_decoder_del(Monitor *mon, const QDict *qdict)
++{
++    uint32_t handle = (uint32_t)qdict_get_int(qdict, "handle");
++    Error *local_err = NULL;
++
++    if (ub_decoder_del_entry(handle, &local_err) < 0) {
++        hmp_handle_error(mon, local_err);
++        return;
++    }
++    monitor_printf(mon, "ub-decoder: deleted handle=%u\n", handle);
++}
++
++void hmp_ub_decoder_query(Monitor *mon, const QDict *qdict)
++{
++    int i;
++    int n = 0;
++
++    (void)qdict;
++    monitor_printf(mon,
++                   "handle  hpa_base            size                "
++                   "uba                 dcna     tokenid  mar  dec\n");
++    for (i = 0; i < UB_DECODER_MAX_ENTRIES; i++) {
++        UbDecoderEntry *e = &ub_decoder_table[i];
++
++        if (!e->valid) {
++            continue;
++        }
++        monitor_printf(mon,
++                       "%-6u  0x%-16" PRIx64 "  0x%-16" PRIx64
++                       "  0x%-16" PRIx64 "  0x%-6x  %-7u  %-3d  %-3d\n",
++                       e->handle, e->hpa_base, e->size, e->uba,
++                       e->dest_cna, e->tokenid, e->mar_id, e->decoder_id);
++        n++;
++    }
++    if (n == 0) {
++        monitor_printf(mon, "(empty)\n");
++    }
++}
+diff -ruN a/hw/ub/ub_ubc.c b/hw/ub/ub_ubc.c
+--- a/hw/ub/ub_ubc.c
++++ b/hw/ub/ub_ubc.c
+@@ -27,6 +27,7 @@
+ #include "hw/ub/ub_bus.h"
+ #include "hw/ub/ub_ubc.h"
+ #include "hw/ub/ub_ummu.h"
++#include "hw/ub/ub_decoder.h"
+ #include "hw/ub/ub_config.h"
+ #include "hw/ub/hisi/ubc.h"
+ #include "hw/ub/hisi/ub_mem.h"
+@@ -239,17 +240,19 @@
+     },
+ };
+ 
+-/* I/O-and-error only: log the guest PA, do not translate, still abort. */
++/*
++ * VIRT_UB_MEM_CC: look up the monitor-programmed Decoder table by local PA
++ * (the same PA obmm_import mmaps). Hit: translate (UBA, dest CNA, tokenid)
++ * through this guest's UMMU and access export RAM. Miss or failed walk:
++ * MEMTX_DECODE_ERROR (guest SIGBUS), same as the previous logging-only path.
++ */
+ static MemTxResult ub_mar_mem_cc_read(void *opaque, hwaddr addr, uint64_t *data,
+                                       unsigned size, MemTxAttrs attrs)
+ {
+     UbMarMemCcLog *m = opaque;
+     uint64_t pa = m->base + addr;
+ 
+-    qemu_log("%s: mem_cc read pa=0x%lx size=%u\n",
+-             UB_MAR_LOG_PREFIX, (unsigned long)pa, size);
+-    *data = 0;
+-    return MEMTX_DECODE_ERROR;
++    return ub_decoder_mem_cc_rw(pa, data, size, attrs, false);
+ }
+ 
+ static MemTxResult ub_mar_mem_cc_write(void *opaque, hwaddr addr, uint64_t data,
+@@ -258,9 +261,7 @@
+     UbMarMemCcLog *m = opaque;
+     uint64_t pa = m->base + addr;
+ 
+-    qemu_log("%s: mem_cc write pa=0x%lx size=%u val=0x%lx\n",
+-             UB_MAR_LOG_PREFIX, (unsigned long)pa, size, (unsigned long)data);
+-    return MEMTX_DECODE_ERROR;
++    return ub_decoder_mem_cc_rw(pa, &data, size, attrs, true);
+ }
+ 
+ static const MemoryRegionOps ub_mar_mem_cc_log_ops = {
+@@ -376,8 +377,8 @@
+     sysbus_init_mmio(sysdev, &s->ext_reg_log.mem);
+ 
+     /*
+-     * sysbus mmio 14: VIRT_UB_MEM_CC I/O log window, UB_MEM_SPACE_SIZE.
+-     * Returns MEMTX_DECODE_ERROR so memcpy still SIGBUS. Not RAM.
++     * sysbus mmio 14: VIRT_UB_MEM_CC I/O window, UB_MEM_SPACE_SIZE.
++     * Decoder-table lookup; miss still returns MEMTX_DECODE_ERROR. Not RAM.
+      */
+     s->mem_cc_log.base = 0;
+     memory_region_init_io(&s->mem_cc_log.mem, OBJECT(s),
+diff -ruN a/hw/ub/ub_ummu.c b/hw/ub/ub_ummu.c
+--- a/hw/ub/ub_ummu.c
++++ b/hw/ub/ub_ummu.c
+@@ -2454,3 +2454,151 @@
+ }
+ 
+ type_init(ummu_base_register_types)
++
++/* Build a walk config for tokenid under one TECTE tag. */
++static int ummu_cfg_from_tid(UMMUState *ummu, uint32_t tecte_tag, uint32_t tid,
++                             UMMUTransCfg *cfg)
++{
++    TECTE tecte;
++    TCTE tcte;
++    UMMUEventInfo event = { .type = EVT_NONE };
++    int ret;
++
++    memset(cfg, 0, sizeof(*cfg));
++    ret = ummu_find_tecte(ummu, tecte_tag, &tecte);
++    if (ret) {
++        return ret;
++    }
++    ret = ummu_decode_tecte(ummu, cfg, &tecte, &event);
++    if (ret) {
++        return ret;
++    }
++    ret = ummu_find_tcte(ummu, cfg, tid, &tcte, &event);
++    if (ret) {
++        return ret;
++    }
++    ret = ummu_decode_tcte(ummu, cfg, &tcte, &event);
++    if (ret) {
++        return ret;
++    }
++    cfg->tecte_tag = tecte_tag;
++    cfg->tid = tid;
++    return 0;
++}
++
++/*
++ * Locate TCT for tokenid. Prefer the kvtbl tag for dest_eid, then dest_eid
++ * itself as a tag, then every kvtbl / cached TECTE. This is still a walk of
++ * guest-programmed UMMU tables, not a hard-coded alias.
++ */
++static int ummu_cfg_for_token(UMMUState *ummu, uint32_t dest_eid,
++                              uint32_t tokenid, UMMUTransCfg *cfg)
++{
++    UMMUKVTblEntry *entry;
++    uint32_t tag;
++    uint32_t i;
++
++    tag = ummu_get_tecte_tag_by_dest_eid(ummu, dest_eid);
++    if (tag != UINT32_MAX && ummu_cfg_from_tid(ummu, tag, tokenid, cfg) == 0) {
++        return 0;
++    }
++    if (ummu_cfg_from_tid(ummu, dest_eid, tokenid, cfg) == 0) {
++        return 0;
++    }
++    QLIST_FOREACH(entry, &ummu->kvtbl, list) {
++        if (entry->tecte_tag == tag) {
++            continue;
++        }
++        if (ummu_cfg_from_tid(ummu, entry->tecte_tag, tokenid, cfg) == 0) {
++            return 0;
++        }
++    }
++    for (i = 0; i < ummu->tecte_tag_num; i++) {
++        if (ummu_cfg_from_tid(ummu, ummu->tecte_tag_cache[i], tokenid, cfg) == 0) {
++            return 0;
++        }
++    }
++    return -EINVAL;
++}
++
++static int ummu_loopback_translate_one(UMMUState *ummu, uint32_t dest_eid,
++                                       uint32_t tokenid, uint64_t uba,
++                                       hwaddr *gpa_out, uint64_t *mask_out)
++{
++    UMMUTransCfg cfg;
++    IOMMUTLBEntry entry = {
++        .target_as = &address_space_memory,
++        .iova = uba,
++        .translated_addr = uba,
++        .addr_mask = ~(hwaddr)0,
++        .perm = IOMMU_RW,
++    };
++    UMMUPTWEventInfo ptw_info = {
++        .type = UMMU_PTW_ERR_NONE
++    };
++
++    if (ummu_cfg_for_token(ummu, dest_eid, tokenid, &cfg)) {
++        return -EINVAL;
++    }
++    ummu_ptw(&cfg, uba, &entry, &ptw_info);
++    if (ptw_info.type != UMMU_PTW_ERR_NONE) {
++        qemu_log("ub-decoder: ummu ptw failed type=%d uba=0x%lx tid=%u\n",
++                 ptw_info.type, (unsigned long)uba, tokenid);
++        return -EFAULT;
++    }
++    *gpa_out = entry.translated_addr + (uba & entry.addr_mask);
++    *mask_out = entry.addr_mask;
++    return 0;
++}
++
++int ummu_loopback_translate(uint32_t dest_cna, uint32_t tokenid, uint64_t uba,
++                            hwaddr *gpa_out, uint64_t *mask_out)
++{
++    UBDevice *dev;
++    UMMUState *ummu;
++    UMMUState *preferred = NULL;
++    unsigned int bus_num;
++    uint32_t dest_eid;
++    int ret;
++
++    if (!gpa_out || !mask_out) {
++        return -EINVAL;
++    }
++
++    dev = ub_find_device_by_cna_any(dest_cna);
++    if (!dev) {
++        qemu_log("ub-decoder: dest CNA 0x%x is not a device in this QEMU\n",
++                 dest_cna);
++        return -ENODEV;
++    }
++    dest_eid = ub_dev_get_ueid(dev);
++
++    if (dev->qdev.parent_bus &&
++        sscanf(dev->qdev.parent_bus->name, "ubus.%u", &bus_num) == 1) {
++        preferred = ummu_find_by_bus_num(bus_num);
++    }
++
++    if (preferred) {
++        ret = ummu_loopback_translate_one(preferred, dest_eid, tokenid, uba,
++                                          gpa_out, mask_out);
++        if (!ret) {
++            return 0;
++        }
++    }
++
++    QLIST_FOREACH(ummu, &ub_umms, node) {
++        if (ummu == preferred) {
++            continue;
++        }
++        ret = ummu_loopback_translate_one(ummu, dest_eid, tokenid, uba,
++                                          gpa_out, mask_out);
++        if (!ret) {
++            return 0;
++        }
++    }
++
++    qemu_log("ub-decoder: no UMMU mapping for dcna=0x%x eid=%u tokenid=%u uba=0x%lx\n",
++             dest_cna, dest_eid, tokenid, (unsigned long)uba);
++    return preferred ? -EFAULT : -ENODEV;
++}
++
+diff -ruN a/include/hw/ub/ub.h b/include/hw/ub/ub.h
+--- a/include/hw/ub/ub.h
++++ b/include/hw/ub/ub.h
+@@ -282,6 +282,7 @@
+ void ub_setup_iommu(UBBus *bus, const UBIOMMUOps *ops, void *opaque);
+ uint32_t ub_dev_get_token_id(UBDevice *udev);
+ uint32_t ub_dev_get_ueid(UBDevice *udev);
++UBDevice *ub_find_device_by_cna_any(uint32_t cna);
+ enum UbDeviceType ub_dev_get_type(UBDevice *udev);
+ int ub_dev_dump_config(const char *id, uint64_t offset, uint64_t len,
+                        char *buff, int buff_size);
+diff -ruN a/include/hw/ub/ub_decoder.h b/include/hw/ub/ub_decoder.h
+--- a/include/hw/ub/ub_decoder.h
++++ b/include/hw/ub/ub_decoder.h
+@@ -0,0 +1,21 @@
++/*
++ * UB Memory Decoder table (monitor-programmed, not a hardware cmdq).
++ *
++ * This is a lab programming interface: local HPA (the MAR-window PA that
++ * obmm_import mmaps) looks up (UBA, dest CNA, tokenid). On a hit, the
++ * access is translated through this guest's UMMU export mapping.
++ */
++
++#ifndef HW_UB_DECODER_H
++#define HW_UB_DECODER_H
++
++#include "exec/hwaddr.h"
++#include "exec/memattrs.h"
++#include "exec/memory.h"
++
++#define UB_DECODER_LOG_PREFIX "ub-decoder"
++
++MemTxResult ub_decoder_mem_cc_rw(uint64_t pa, uint64_t *data, unsigned size,
++                                 MemTxAttrs attrs, bool is_write);
++
++#endif
+diff -ruN a/include/hw/ub/ub_ummu.h b/include/hw/ub/ub_ummu.h
+--- a/include/hw/ub/ub_ummu.h
++++ b/include/hw/ub/ub_ummu.h
+@@ -133,4 +133,11 @@
+ 
+ UMMUState *ummu_find_by_bus_num(uint8_t bus_num);
+ int ummu_associating_with_ubc(BusControllerState *ubc);
++/*
++ * Single-guest loopback: dest CNA must name a UB device in this QEMU, then
++ * walk that guest's UMMU with (tokenid, UBA) to a guest PA. Returns 0 on
++ * success. Does not invent a hard-coded PA<->UBA alias.
++ */
++int ummu_loopback_translate(uint32_t dest_cna, uint32_t tokenid, uint64_t uba,
++                            hwaddr *gpa_out, uint64_t *mask_out);
+ #endif
+diff -ruN a/include/monitor/hmp.h b/include/monitor/hmp.h
+--- a/include/monitor/hmp.h
++++ b/include/monitor/hmp.h
+@@ -181,10 +181,13 @@
+ void hmp_boot_set(Monitor *mon, const QDict *qdict);
+ void hmp_info_mtree(Monitor *mon, const QDict *qdict);
+ void hmp_info_cryptodev(Monitor *mon, const QDict *qdict);
+ #ifdef CONFIG_UB
+ void hmp_info_ub(Monitor *mon, const QDict *qdict);
+ void hmp_info_ub_config(Monitor *mon, const QDict *qdict);
+ void hmp_info_ub_ers(Monitor *mon, const QDict *qdict);
++void hmp_ub_decoder_add(Monitor *mon, const QDict *qdict);
++void hmp_ub_decoder_del(Monitor *mon, const QDict *qdict);
++void hmp_ub_decoder_query(Monitor *mon, const QDict *qdict);
+ #endif // CONFIG_UB
+ 
+ #endif

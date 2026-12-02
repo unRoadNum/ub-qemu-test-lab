@@ -1,0 +1,26 @@
+# UB Memory Decoder 表
+
+补丁在 `qemu/patches/`，应用顺序、编译方式和 monitor 命令以 [qemu/patches/README.md](../qemu/patches/README.md) 为准。本文只记数据面在做什么，以及已经在用户机上看到的结果。
+
+Decoder 是 QEMU 里一张可查询、由控制面写入的表。CPU 访问 MAR CC 窗口时按本端 PA 查表；命中后用表项里的 (UBA, dest CNA, tokenid) 走本 Guest 已有的 UMMU/export 映射；未命中或翻译失败仍返回 `MEMTX_DECODE_ERROR`（Guest 侧 SIGBUS）。没有把 `0x40000000000` 写死到某块 export UBA 上。配表通道是 monitor 命令 `ub-decoder-add` / `ub-decoder-del` / `ub-decoder-query`，不造假硬件 cmdq。
+
+表项字段：本端 HPA 范围（`hpa_base` + `size`）、UBA、destination CNA、tokenid，以及可选的 `mar_id` / `decoder_id`（记账用；CC 默认 decoder 0）。这些值由配表写入。Exp13 用过的 `0x40000000000` / `0xffffffe00000` / CNA `0xc` / tokenid `66` 只出现在测试命令和 `guest/obmm_import_only.c` 里。
+
+命中之后：
+
+1. CPU 访问 `VIRT_UB_MEM_CC` 窗口内的 PA。
+2. 按 PA 查表。未命中或访问跨出表项范围 → `MEMTX_DECODE_ERROR`。
+3. 命中：`uba_access = entry.uba + (pa - entry.hpa_base)`。
+4. `ummu_loopback_translate()` 用 dest CNA 找到本 QEMU 里的设备，再用 tokenid + UBA 走现有 TECT → TCT → stage-1 页表。这是 Guest 已经编程的 UMMU 表，不是 PA↔UBA 别名。
+5. 得到 GPA 后 `address_space_rw()` 读写 Guest RAM。
+
+单 Guest 环回：dest CNA 必须是本 QEMU 里已有的实体或端口 CNA。没有实现官方硬件 cmdq、MATT、`QUERY_UB_MEM_ROUTE_CMD`、TCG USI 或同节点 SHARE。NC 窗口仍未映射。没有 Decoder TLB，每次访问都走表。
+
+## 已经看到的结果
+
+2026-12-02 在用户的 openEuler QEMU 8.2 树上打过这张补丁（`patch -p1`，`ninja qemu-system-aarch64`，`cp -a` 到 `/root/ub-qemu/qemu-system-aarch64`，没有 `ninja install`，没有 `rpmbuild -bc`），并在单 Guest 环回里跑过。过程是非正式记录，不是正式 P3，见 [decoder-verify-notes.md](decoder-verify-notes.md)。
+
+- 空表：`ub-decoder: miss pa=0x40000000000 size=8 read`，然后 SIGBUS（`Bus error`）。Guest 仍活着。
+- `ub-decoder-add 0x40000000000 0x200000 0xffffffe00000 0xc 66 0 0` 之后，访问命中，日志是 `ub-decoder: hit`，并带上 `gpa=`，走的是现有 UMMU walker。
+- 开头 8 字节读回 `0x4d492d3331505845`，小端 ASCII 为 `EXP13-IM`，与 export 侧 mmap 一致。
+- 整段 2MiB 比对打印 `len 2097152 2097152 match`。
