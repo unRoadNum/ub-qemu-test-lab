@@ -258,11 +258,13 @@ UBA、目的 CNA、tokenid 全部来自请求，不在最小 UBM 里写死 Exp13
 
 ## 6. 南向怎么接
 
-已核对的数据通道是 SSH 反向转发，分三步，细节和 sshd 改法在 [`control-plane/README.md`](../control-plane/README.md)：
+已核对的数据通道是 SSH 反向转发。guestfwd 从 `run_qemu.sh` 去掉之后（当前实验室是 `-netdev user,id=n0,hostfwd=tcp::2222-:22`），先启动 QEMU，等 `ssh -p 2222` 能登录，再在宿主机执行 `control-plane/host/start_southbound.sh start`。脚本依次拉起下面的代理、SSH `-R` 和最小 UBM。SSH 用 ControlMaster，密码最多一次。`hostfwd=tcp::2222-:22` 留着，`-R` 靠它。脚本不启动 QEMU，也不改 sshd。细节、sshd 改法和手动逐步命令在 [`control-plane/README.md`](../control-plane/README.md)。
+
+逻辑上仍是这三步：
 
 1. 宿主机启动代理，只听 `127.0.0.1:25000`。
 2. Guest 的 sshd 生效配置（`sshd -T`）为 `AllowTcpForwarding yes`，然后 `systemctl reload sshd`。`GatewayPorts` 保持 `no`。2026-12-05 这台 Guest 上生效值原来是 `allowtcpforwarding no`，不改的话 `-R` 会被拒绝。把转发打开只为了这条实验隧道，不是加固建议，也不表示别的机器应该这么配。
-3. 在宿主机上执行 `ssh -p 2222 -N -R 25001:127.0.0.1:25000 root@127.0.0.1`。`-p 2222` 使用现有 user-net 的 hostfwd；`-N` 只维持隧道；`-R` 让 Guest 听 `25001`，连接由宿主机转到代理的 `127.0.0.1:25000`。
+3. 在宿主机上执行 `ssh -p 2222 -N -R 25001:127.0.0.1:25000 root@127.0.0.1`。`-p 2222` 使用现有 user-net 的 hostfwd；`-N` 只维持隧道；`-R` 让 Guest 听 `25001`，连接由宿主机转到代理的 `127.0.0.1:25000`。脚本用 ControlMaster 做同一条 `-R`。
 
 最小 UBM 因此默认 `--proxy-host 127.0.0.1 --proxy-port 25001`。草稿里的默认值 `10.0.2.2:25000` 已经改掉，避免按 README 操作的人再去连 slirp 网关。
 
@@ -290,9 +292,19 @@ guestfwd=tcp:10.0.2.100:25000-tcp:127.0.0.1:25000
 
 ## 7. 启动顺序、验收，以及 2026-12-05 的结果
 
-顺序固定为：
+推荐顺序（`run_qemu.sh` 已去掉 guestfwd，只留 `hostfwd=tcp::2222-:22`）：
 
-1. 在 **x86_64 openEuler 宿主机**上启动代理（不要放到 aarch64 Guest 里）。
+1. 在宿主机启动 QEMU。不必预先启动代理。
+2. 等 `ssh -p 2222 root@127.0.0.1` 能登录。Guest sshd 生效值须为 `AllowTcpForwarding yes`，`GatewayPorts` 仍为 `no`。脚本不会自动改 sshd。
+3. 在宿主机执行 `start_southbound.sh start`（仓库路径 `control-plane/host/start_southbound.sh`，实验室拷贝在 `/root/ub-qemu/min-ubm/`）。它拉起代理、SSH `-R` 和 Guest 最小 UBM。`status` / `stop` 同一条脚本。
+4. 在 Guest 里跑小客户端做 add，再 query，再 delete，再 query。
+5. 在宿主机上用 `socat`（或 `nc -U`）连接 `/root/ub-qemu/monitor.sock`，执行 `ub-decoder-query` 核对表项。也可以看代理日志 `/root/ub-qemu/min-ubm/run/proxy.log` 里的 `HMP <=` 行。
+
+命令行里若还留着 guestfwd，代理必须先于 QEMU，见第 6 节和 [`run_qemu-guestfwd.md`](run_qemu-guestfwd.md)。
+
+与脚本等价的分终端做法：
+
+1. 在 **x86_64 openEuler 宿主机**上启动代理（不要放到 aarch64 Guest 里）。推荐配置下这一步在 QEMU 和 `ssh -p 2222` 之后。
 2. 在 **Guest** 里把 sshd 的生效值改成 `AllowTcpForwarding yes`（`GatewayPorts` 仍为 `no`），`systemctl reload sshd`。
 3. 在宿主机上建 SSH `-R`，并保持该终端。
 4. 在 Guest 里以 root（或能创建 `/run/ubm/...` 的权限）启动最小 UBM，南向 `127.0.0.1:25001`。
@@ -319,6 +331,16 @@ import / mmap、完整 ubse、预上线 2GB，都不列入本段验收。同 Gue
 - 删完再查询是空的。
 - 宿主机代理日志里有 HMP `ub-decoder-add` 和 `ub-decoder-del 1`。
 - QEMU 打出 `ub-decoder: add warning: dest CNA 0xc is not visible in this QEMU yet`（`qemu_log`，不是 HMP 应答）。对这个测试 CNA 这是预期告警，没有挡住写入，不要当成失败。补丁说明里本来就写了：添加时若 dest CNA 在本 QEMU 里还看不到，只打警告，表项仍写入。
+
+### 2026-12-05（Asia/Shanghai）去掉 guestfwd 之后，用脚本拉起南向
+
+这次只核对启动顺序，发生在上面加表、查询、删表那次之后。用户实验室的 `run_qemu.sh` 已经没有 guestfwd。不是正式 P3，不替代 T02，也不是阶段 4 的 Exp13 验收。
+
+- 按当前 `run_qemu.sh` 启动 QEMU，没有预先启动代理。Guest sshd 在 `127.0.0.1:2222` 可达。
+- `start_southbound.sh start`：代理起来，示例 pid `586003`，监听 `127.0.0.1:25000`，日志 `/root/ub-qemu/min-ubm/run/proxy.log`。SSH 密码只输入一次。输出里有 `started SSH master with -R (Guest :25001 -> 127.0.0.1:25000)`。
+- `status`：代理在跑；SSH master 在；Guest 套接字 `/run/ubm/socket/ubm_nuds/restconf.sock` 在。
+- Guest `/tmp/min_ubm.log`：正在听这个 UNIX 套接字，南向 `127.0.0.1:25001`。日志时间 `09:35:57` 是 Guest 时钟的 UTC，对应 Asia/Shanghai 17:35。
+- Guest 上 `ls` 看到 `srw-rw-rw-` 的 `restconf.sock`。`ps` 为 `root 1384 python3 /root/ub-min-ubm/min_ubm.py --socket ... --proxy-host 127.0.0.1 --proxy-port 25001`。
 
 不依赖 QEMU 的自检（分配器、HMP 白名单、官方 JSON 往返、南向默认值、HMP 文本去 ANSI）可以在任意有 Python 3 的机器上跑：
 

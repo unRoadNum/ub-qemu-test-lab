@@ -54,7 +54,10 @@ mempool 用 `16M` 就够这次 2MiB。加载后再确认 `/dev/obmm` 存在。
 
 - 最小 UBM 已经在 Guest：`/root/ub-min-ubm/min_ubm.py`、`/root/ub-min-ubm/ubm_client.py`。仓库里的对应文件是 `control-plane/guest/`。
 - 宿主机代理：`/root/ub-qemu/min-ubm/ub_decoder_proxy.py`（仓库里是 `control-plane/host/ub_decoder_proxy.py`）。
+- 宿主机一条命令：`/root/ub-qemu/min-ubm/start_southbound.sh`（仓库里是 `control-plane/host/start_southbound.sh`）。
 - Guest sshd 的生效配置：`AllowTcpForwarding yes`（用 `sshd -T` 看，不要只在文件里搜一行）。`GatewayPorts` 保持 `no`。改法和原因在 [`control-plane/README.md`](../control-plane/README.md)。
+
+当前实验室的 `run_qemu.sh` 已经没有 guestfwd，网卡参数是 `-netdev user,id=n0,hostfwd=tcp::2222-:22`。这种情况下先开 QEMU，不必预先启动代理。等 `ssh -p 2222 root@127.0.0.1` 能登录，再在宿主机跑 [`control-plane/host/start_southbound.sh`](../control-plane/host/start_southbound.sh) 的 `start`（代理、SSH `-R`、最小 UBM 一次拉起）。手动分终端的等价步骤仍写在下面第 1 节。
 
 若 `run_qemu.sh` 仍保留
 
@@ -62,11 +65,32 @@ mempool 用 `16M` 就够这次 2MiB。加载后再确认 `/dev/obmm` 存在。
 guestfwd=tcp:10.0.2.100:25000-tcp:127.0.0.1:25000
 ```
 
-必须先开代理，再开 QEMU。否则 QEMU 报 `Connection refused` / `Could not open guest forwarding device`。guestfwd 不是数据通路。握手成功也会在代理上留下一次大约 10 秒的读超时，请求缓冲里没有 JSON。南向走下面的 SSH `-R`。
+必须先开代理，再开 QEMU。否则 QEMU 报 `Connection refused` / `Could not open guest forwarding device`。guestfwd 不是数据通路。握手成功也会在代理上留下一次大约 10 秒的读超时，请求缓冲里没有 JSON。南向仍然走 SSH `-R`。2026-12-05 下午第三步环回那次，命令行里还留着 guestfwd，所以当时代理是先开的。当天稍后已经从脚本里去掉，用 `start_southbound.sh` 在 QEMU 起来之后拉起南向，记录在 [`control-plane/README.md`](../control-plane/README.md)。那是另一次核对，不是这次环回。
 
 ---
 
 ## 1. 启动顺序
+
+推荐：QEMU 起来、`ssh -p 2222 root@127.0.0.1` 能登录之后，在宿主机执行。脚本在仓库 `control-plane/host/start_southbound.sh`，实验室拷贝与下面的路径一致：
+
+```bash
+bash /root/ub-qemu/min-ubm/start_southbound.sh start
+bash /root/ub-qemu/min-ubm/start_southbound.sh status
+bash /root/ub-qemu/min-ubm/start_southbound.sh stop
+```
+
+`start` 按顺序做下面 1.1、1.3、1.5：代理听 `127.0.0.1:25000`，SSH ControlMaster 带 `-R 25001:127.0.0.1:25000`（密码最多一次），Guest 里 `min_ubm.py --proxy-host 127.0.0.1 --proxy-port 25001`。不启动 QEMU，不改 sshd，不往 monitor 写 `quit` / `exit`。`AllowTcpForwarding yes` 仍是前提，见 1.2。
+
+下面分终端的命令和脚本等价。需要看着某个窗口时用这些。命令行里若还留着 guestfwd，不要用「先 QEMU 再脚本」，改回先开代理再开 QEMU，见上一节。
+
+### 1.0 宿主机：启动 QEMU（推荐配置，没有 guestfwd）
+
+```bash
+cd /root/ub-qemu
+./run_qemu.sh
+```
+
+等 Guest sshd：`ssh -p 2222 root@127.0.0.1`。`hostfwd=tcp::2222-:22` 留着，后面的 SSH `-R` 靠它。
 
 ### 1.1 宿主机：开代理（保持这个窗口）
 
@@ -79,12 +103,7 @@ python3 /root/ub-qemu/min-ubm/ub_decoder_proxy.py \
 
 应看到它在 `127.0.0.1:25000` 监听。最小 UBM 的南向最终落到这台代理，再写 HMP Decoder 表。代理只放宿主机。
 
-若 QEMU 还没开，并且脚本里仍有上面的 guestfwd：现在再开 QEMU。
-
-```bash
-cd /root/ub-qemu
-./run_qemu.sh
-```
+推荐配置下 QEMU 已经在 1.0 起来。命令行里若仍有 guestfwd，把本步挪到 `./run_qemu.sh` 之前。
 
 ### 1.2 宿主机：确认 Guest sshd 允许反向转发
 
@@ -244,7 +263,7 @@ Asia/Shanghai，用户实验室的 Guest。按此前非正式实验加载了 `mo
 - import 该 hpa 之后：`first8=STAGE3-L`，`len 2097152 2097152 match`。
 - 清理全部成功：unimport、delete handle 1、unexport。
 - QEMU 在 import 窗口里打了很多 `ub-decoder: hit` 的 8 字节读。其中一条的字段是 `pa=0x400001fa0d8 hpa=0x40000000000 uba=0xffffffffa0d8 dcna=0xc tokenid=66 gpa=0x415fa0d8 read`。已知告警 `cannot find tecte_tag by dst_eid 0x0` 仍出现；走表仍然取到 tcte(66) 并 hit。这条告警不挡结果。没有为它加 QEMU 拓扑模型。
-- 宿主机代理：16:41:56 开始监听。16:42:10 的 client timed out 是 QEMU 留下的 guestfwd 连接，忽略，不是数据通路。16:50:48 的 HMP `ub-decoder-add 0x40000000000 0x200000 0xffffffe00000 0xc 66 0 0` 加上了 handle=1。16:50:59 的 HMP `ub-decoder-del 1` 成功。删表日志原文里仍能看到 ANSI/回显粘连 `deleted handle=1-decoder-del 1`；删除本身成功。代理在解析 handle 之前会去掉控制序列，本步不改代理。
+- 宿主机代理：16:41:56 开始监听。16:42:10 的 client timed out 是 QEMU 留下的 guestfwd 连接，忽略，不是数据通路。当次 `run_qemu.sh` 里还留着 guestfwd，所以代理先于 QEMU。16:50:48 的 HMP `ub-decoder-add 0x40000000000 0x200000 0xffffffe00000 0xc 66 0 0` 加上了 handle=1。16:50:59 的 HMP `ub-decoder-del 1` 成功。删表日志原文里仍能看到 ANSI/回显粘连 `deleted handle=1-decoder-del 1`；删除本身成功。代理在解析 handle 之前会去掉控制序列，本步不改代理。当天稍后 guestfwd 已从 `run_qemu.sh` 去掉，并用 `start_southbound.sh` 在 QEMU 起来之后拉起南向，见 [`control-plane/README.md`](../control-plane/README.md)。那次只核对启动顺序，不是这次环回，也不是正式 T02/P3 或阶段 4 的 Exp13 验收。
 
 这次只说明第三步环回在这台 Guest 上跑通。不是正式 T02/P3，也不是阶段 4 的 Exp13 验收。
 
@@ -256,8 +275,9 @@ Asia/Shanghai，用户实验室的 Guest。按此前非正式实验加载了 `mo
 | --- | --- |
 | 仓库里的 helper / 编排 | `guest/obmm_stage3_helper.c`、`guest/stage3_loopback.py` |
 | Guest 上的第三步目录 | `/root/ub-stage3/` |
+| 宿主机一条命令拉起南向 | `/root/ub-qemu/min-ubm/start_southbound.sh start`（仓库：`control-plane/host/start_southbound.sh`）。`status` / `stop` 同一条脚本 |
 | 宿主机代理 | `/root/ub-qemu/min-ubm/ub_decoder_proxy.py`，听 `127.0.0.1:25000` |
-| SSH 反向转发 | 宿主机：`ssh -p 2222 -N -R 25001:127.0.0.1:25000 root@127.0.0.1` |
+| SSH 反向转发 | 宿主机：`ssh -p 2222 -N -R 25001:127.0.0.1:25000 root@127.0.0.1`（脚本用 ControlMaster 做同一条 `-R`） |
 | Guest 最小 UBM | `/root/ub-min-ubm/min_ubm.py --proxy-host 127.0.0.1 --proxy-port 25001` |
 | Guest 客户端 | `/root/ub-min-ubm/ubm_client.py` |
 | 官方 UBM 套接字 | `/run/ubm/socket/ubm_nuds/restconf.sock` |
