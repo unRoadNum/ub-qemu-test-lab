@@ -23,6 +23,10 @@ rpmbuild/
 *.log
 dmesg*
 
+# Python
+__pycache__/
+*.pyc
+
 # Build directories, objects, and binaries
 build/
 out/

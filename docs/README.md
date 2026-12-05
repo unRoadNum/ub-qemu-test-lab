@@ -5,3 +5,5 @@
 已约定的阶段划分见 [PLAN.md](PLAN.md)。
 
 [decoder-table.md](decoder-table.md) 记录已经放进 `qemu/patches/` 的可编程 Decoder 表：查表之后走现有 UMMU walker，以及用户机上已经看到的命中结果。[decoder-verify-notes.md](decoder-verify-notes.md) 是同一次实验的过程记录，保持非正式，不作为正式 P3，也不替代阶段计划里尚未做的验收。
+
+[最小UBM控制面方案.md](最小UBM控制面方案.md) 把官方三层（UBS Engine → UBM 北向 RESTCONF → UBFM 管控驱动经内核写硬件）和实验室替身（小客户端、最小 UBM、SSH 反向转发加本机代理、QEMU HMP）分开写。这也不是正式 P3，不替代 T02。操作步骤在 [../control-plane/README.md](../control-plane/README.md)。[run_qemu-guestfwd.md](run_qemu-guestfwd.md) 只说明 guestfwd 这条没有走通的路：若 `run_qemu.sh` 里还留着它，地址是 `10.0.2.100`，数据通道仍以 SSH `-R` 为准。
