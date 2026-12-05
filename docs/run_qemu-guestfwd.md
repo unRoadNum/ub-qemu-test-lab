@@ -1,12 +1,20 @@
 # `run_qemu.sh` 里的 guestfwd：不是这条实验室的数据通道
 
-2026-12-05（Asia/Shanghai）在这台 QEMU 8.2 上核对最小 UBM 时，南向走通的是 SSH 反向转发，不是 guestfwd。操作顺序在 [`control-plane/README.md`](../control-plane/README.md)：宿主机代理听 `127.0.0.1:25000`，宿主机执行
+2026-12-05（Asia/Shanghai）在这台 QEMU 8.2 上核对最小 UBM 时，南向走通的是 SSH 反向转发，不是 guestfwd。Guest 里对 guestfwd 地址做 TCP 握手可以成功，请求体并没有交到代理。本文记录这条线实际是什么行为，避免把握手当成数据通道。
+
+推荐的实验室配置是把 guestfwd 从 `run_qemu.sh` 去掉，只保留进 Guest 的 hostfwd。用户当前宿主机脚本的网卡参数已经是：
+
+```
+-netdev user,id=n0,hostfwd=tcp::2222-:22
+```
+
+`hostfwd=tcp::2222-:22` 要留着。SSH `-R` 走的就是这条 `2222 → Guest 22`。去掉 guestfwd 之后，这台 QEMU 8.2 在创建 netdev 时不会再去连 `127.0.0.1:25000`，代理不必先于 QEMU 启动。先按这份 `run_qemu.sh` 把 QEMU 拉起来，等 `ssh -p 2222 root@127.0.0.1` 能登录，再在宿主机执行 [`control-plane/host/start_southbound.sh`](../control-plane/host/start_southbound.sh) 的 `start`。它会拉起代理（`127.0.0.1:25000`）、SSH ControlMaster 上的 `-R`（Guest `127.0.0.1:25001` → 宿主机 `127.0.0.1:25000`），以及 Guest 里的最小 UBM。手动分终端做同样三件事时，宿主机仍是：
 
 ```bash
 ssh -p 2222 -N -R 25001:127.0.0.1:25000 root@127.0.0.1
 ```
 
-Guest 里的最小 UBM 连 `127.0.0.1:25001`。本文只记录 guestfwd 这条线实际是什么行为，避免把 TCP 握手当成请求已经到达代理。
+Guest 里的最小 UBM 连 `127.0.0.1:25001`。完整的 start / stop / status 和手动逐步在 [`control-plane/README.md`](../control-plane/README.md)。
 
 Decoder 数据面不用改。monitor 仍是：
 
@@ -18,7 +26,7 @@ Decoder 数据面不用改。monitor 仍是：
 
 ## 若命令行里还留着 guestfwd
 
-这台实验室的 `run_qemu.sh` 用的是：
+推荐配置已经把这一行删掉。若 `run_qemu.sh` 里还留着，以前写的是：
 
 ```
 guestfwd=tcp:10.0.2.100:25000-tcp:127.0.0.1:25000
@@ -36,7 +44,9 @@ Guest 里对 `10.0.2.100:25000` 做 TCP 握手，可以连上。2026-12-05 的�
 
 ## 行怎么写（只在决定把 guestfwd 留在启动参数里时）
 
-不要整份重写 `run_qemu.sh`。续行反斜杠必须紧挨换行；用 `cat -A /root/ub-qemu/run_qemu.sh` 检查，行尾应是 `\$`，不能是 `\ $`。改完要重启 QEMU 才生效，而且重启前代理已经在听 `127.0.0.1:25000`。
+推荐改法是从现有 `-netdev` 上删掉 `guestfwd=...`，留下 `-netdev user,id=n0,hostfwd=tcp::2222-:22`。删掉之后代理不必先于 QEMU。下面的例子只给暂时还要留着 guestfwd 的脚本对照。
+
+不要整份重写 `run_qemu.sh`。续行反斜杠必须紧挨换行；用 `cat -A /root/ub-qemu/run_qemu.sh` 检查，行尾应是 `\$`，不能是 `\ $`。决定留着 guestfwd 时，改完要重启 QEMU 才生效，而且重启前代理已经在听 `127.0.0.1:25000`。
 
 端口 `25000` 与宿主机代理的监听端口一致。Guest 侧最小 UBM 的默认端口是 `25001`，那是 SSH `-R` 的落点，不要为了迁就 guestfwd 把最小 UBM 改回连 `10.0.2.100`。
 
@@ -68,4 +78,4 @@ Guest 里对 `10.0.2.100:25000` 做 TCP 握手，可以连上。2026-12-05 的�
 
 ## 和 SSH `-R` 的关系
 
-留着 guestfwd 只影响 QEMU 启动时要先有代理，以及启动后代理上那次空读超时。最小 UBM 的南向默认值是 `127.0.0.1:25001`，对应的是 SSH 反向转发。Guest sshd 的生效配置要是 `AllowTcpForwarding yes`，`GatewayPorts` 保持 `no`，步骤在 [`control-plane/README.md`](../control-plane/README.md)。
+留着 guestfwd 只影响 QEMU 启动时要先有代理，以及启动后代理上那次空读超时。推荐配置不留 guestfwd，因此没有这条「代理先于 QEMU」的约束；QEMU 和 Guest sshd 起来之后，用 `start_southbound.sh start` 把代理、SSH `-R` 和最小 UBM 一起拉起。最小 UBM 的南向默认值是 `127.0.0.1:25001`，对应的是 SSH 反向转发。Guest sshd 的生效配置要是 `AllowTcpForwarding yes`，`GatewayPorts` 保持 `no`，步骤在 [`control-plane/README.md`](../control-plane/README.md)。脚本不会改 sshd。
