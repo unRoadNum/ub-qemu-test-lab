@@ -28,7 +28,7 @@ guestfwd=tcp:10.0.2.100:25000-tcp:127.0.0.1:25000
 
 这台 QEMU 8.2 在**创建 netdev 的时候**就会去连 `127.0.0.1:25000`。所以只要命令行里还留着上面这条 guestfwd，宿主机代理必须先于 QEMU 启动。代理没起来时，QEMU 失败，报错是 `Connection refused` / `Could not open guest forwarding device`。
 
-代理先起来、QEMU 再起来之后，代理上通常还会出现一次大约 10 秒的读超时，请求缓冲里没有一行 JSON。日志类似 `client error from ('127.0.0.1', <port>): timed out`。那是 QEMU 自己连上来的那条连接（代理读等待是 `HMP_TIMEOUT + 2` 秒），不是最小 UBM 发出的加表或删表。
+代理先起来、QEMU 再起来之后，代理上通常还会出现一次大约 10 秒的读超时，请求缓冲里没有一行 JSON。日志类似 `client error from ('127.0.0.1', <port>): timed out`。那是 QEMU 自己连上来的那条连接（代理读等待是 `HMP_TIMEOUT + 2` 秒），不是最小 UBM 发出的加表或删表。2026-12-05 跑第三步环回时，代理 16:41:56 开始监听，16:42:10 的这次超时就是这条残留连接，忽略即可。当次加表在 16:50:48，见 [`stage3-commands.md`](stage3-commands.md)。
 
 Guest 里对 `10.0.2.100:25000` 做 TCP 握手，可以连上。2026-12-05 的探针也是连上之后超时，没有把请求体交到代理。握手成功不能当作数据通道已经可用。加表、查询、删表走 SSH `-R`。
 
