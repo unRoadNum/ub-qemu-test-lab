@@ -24,3 +24,23 @@ gcc -O2 -o obmm_import_only obmm_import_only.c
 2. 在宿主机 monitor 里 `ub-decoder-add` 并 `ub-decoder-query` 确认表项之后，再跑 `./obmm_import_only`。
 
 `obmm_import_only.c` 里的 `tokenid`（66）、`addr`（`0x40000000000`）、`length`（`0x200000`）、`scna`（`0x1`）、`dcna`（`0xc`）是这次 Exp13 验证时 export 打出来、并且和 `ub-decoder-add` 对上的测试值。下一次跑如果 tokenid 或地址变了，改这份源码再编译。这些数不是 QEMU 模型里的常数。
+
+## 第三步：同 Guest 环回
+
+非正式实验。把已经合入的最小 UBM 控制面和 Decoder 数据面串起来：export 2MiB，从这次 export 读出 uba / tokenid / size，从 sysfs 读出 scna / dcna，调用已有的 `ubm_client.py add`，再只 import 返回的 hpa，mmap 后做全量比对。不是正式 T02/P3，也不是阶段 4 的 Exp13 验收。可复制的宿主机 / Guest 启动顺序和 2026-12-05 的核对记录在 [`docs/stage3-commands.md`](../docs/stage3-commands.md)。
+
+| 文件 | 作用 |
+| --- | --- |
+| `obmm_stage3_helper.c` | export / fill / import / compare / unimport / unexport。ioctl 布局与上面的 `obmm_import_only.c`、`obmm_unimport.c` 以及同版本 `include/uapi/ub/obmm.h` 一致。没有把 Exp13 的 UBA、tokenid、CNA、HPA 写成默认值。 |
+| `stage3_loopback.py` | 编排：读 sysfs 活 CNA，调 helper export，调现有 `control-plane/guest/ubm_client.py`（Guest 上通常是 `/root/ub-min-ubm/ubm_client.py`）做 add，用返回的 hpa 做 import，再 compare。 |
+
+在 aarch64 Guest 里编译并运行（最小 UBM 已经按 `control-plane/README.md` 听在官方套接字上）：
+
+```bash
+gcc -O2 -Wall -o obmm_stage3_helper obmm_stage3_helper.c
+python3 stage3_loopback.py \
+  --helper ./obmm_stage3_helper \
+  --ubm-client /root/ub-min-ubm/ubm_client.py
+```
+
+`/dev/obmm_shmdev*` 仍是字符设备，helper 用 `mmap` 读写，不要 `pread`。import 的 `addr` 来自 add 响应里的 hpa；响应里的 handle 只用于事后 delete。

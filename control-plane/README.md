@@ -210,6 +210,8 @@ Asia/Shanghai，测试值 UBA `0xffffffe00000`、tokenid `66`、目的 CNA `0xc`
 
 本段不验收 import / mmap，不装完整 ubse，不预上线 2GB，也不接受「只返回假 HPA、却不写 QEMU 表」。
 
+同 Guest 环回（export、活参数加表、只 import 返回的 hpa、全量比对）写在 [`docs/stage3-commands.md`](../docs/stage3-commands.md)。那是非正式的第三步实验，不改变上面三条验收，也不是阶段 4 的 Exp13 验收。
+
 QEMU 重启后，内存里的 Decoder 表会丢，最小 UBM 也要一起重启，两边都当成空表。SSH 转发那条终端如果断了，要重新执行第 3 步。
 
 ---

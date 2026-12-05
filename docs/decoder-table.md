@@ -24,3 +24,5 @@ Decoder 是 QEMU 里一张可查询、由控制面写入的表。CPU 访问 MAR 
 - `ub-decoder-add 0x40000000000 0x200000 0xffffffe00000 0xc 66 0 0` 之后，访问命中，日志是 `ub-decoder: hit`，并带上 `gpa=`，走的是现有 UMMU walker。
 - 开头 8 字节读回 `0x4d492d3331505845`，小端 ASCII 为 `EXP13-IM`，与 export 侧 mmap 一致。
 - 整段 2MiB 比对打印 `len 2097152 2097152 match`。
+
+2026-12-05 另有一次非正式同 Guest 环回：经已经合入的最小 UBM 加表，再 import 返回的 HPA，整段比对仍是 `len 2097152 2097152 match`。走表时仍会打 `cannot find tecte_tag by dst_eid 0x0`，随后取到 tcte 并 `hit`。命令和当次打印见 [stage3-commands.md](stage3-commands.md)。这次不是阶段 4 的 Exp13 验收。
