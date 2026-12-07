@@ -250,7 +250,7 @@ Asia/Shanghai，测试值 UBA `0xffffffe00000`、tokenid `66`、目的 CNA `0xc`
 
 本段不验收 import / mmap，不装完整 ubse，不预上线 2GB，也不接受「只返回假 HPA、却不写 QEMU 表」。
 
-同 Guest 环回（export、活参数加表、只 import 返回的 hpa、全量比对）写在 [`docs/stage3-commands.md`](../docs/stage3-commands.md)。那是非正式的第三步实验，不改变上面三条验收，也不是阶段 4 的 Exp13 验收。
+同 Guest 环回（export、活参数加表、只 import 返回的 hpa、全量比对，比对成功后再在 import 映射上写回标记并从 export 的 `obmm_shmdev` 读回）写在 [`docs/stage3-commands.md`](../docs/stage3-commands.md)。那是非正式的第三步实验，不改变上面三条验收，也不是阶段 4 的 Exp13 验收。写回成功时 QEMU 应有 `ub-decoder: hit ... write`，走表仍应是 `success get tecte_tag(0x0) by dst_eid(0x2)`（dest EID 来自已经合入的 UEID 同步）。若 QEMU 已经打出 write、export 侧仍是旧数据，按那份说明先看 `skip_cache_maintain=1` 的可见性，不在本段改 QEMU。
 
 QEMU 重启后，内存里的 Decoder 表会丢，最小 UBM 也要一起重启，两边都当成空表。用脚本拉起时，重新执行 `start_southbound.sh start`。手动逐步时，SSH 转发那条终端如果断了，要重新执行第 3 步。
 

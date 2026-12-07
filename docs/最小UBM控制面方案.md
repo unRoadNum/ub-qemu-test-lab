@@ -4,7 +4,7 @@
 
 **这是实验室替身方案，是非正式记录，不是正式 P3，也不替代 T02。** 它不假装自己是产品 UBM，也不假装已经实现了官方 UBFM 管控驱动。维护者确认了「UBM 经 UBFM 管控驱动写硬件」，但公开材料里没有给出模块名、ioctl 或其它内核接口名，本文不会编造这些名字。
 
-Decoder 数据面已经在前一段验证并合入：空表 miss 与 SIGBUS，配表后 hit，经现有 UMMU 读到 export 页。本段只做控制面，不把 import / mmap 列入验收，不改 QEMU C 源码，不重新生成 Decoder 补丁。把这条控制面和数据面串成同 Guest 环回，是另一份非正式记录，见 [`stage3-commands.md`](stage3-commands.md)。那一份不把 import / mmap 算进本段验收，也不是阶段 4 的 Exp13 验收。
+Decoder 数据面已经在前一段验证并合入：空表 miss 与 SIGBUS，配表后 hit，经现有 UMMU 读到 export 页。本段只做控制面，不把 import / mmap 列入验收，不改 QEMU C 源码，不重新生成 Decoder 补丁。把这条控制面和数据面串成同 Guest 环回（含比对之后的写回），是另一份非正式记录，见 [`stage3-commands.md`](stage3-commands.md)。那一份不把 import / mmap / 写回算进本段验收，也不是阶段 4 的 Exp13 验收。写回不改 QEMU；`skip_cache_maintain=1` 的可见性说明也在那一份里。
 
 ---
 
@@ -319,7 +319,7 @@ guestfwd=tcp:10.0.2.100:25000-tcp:127.0.0.1:25000
 - 宿主机 `ub-decoder-query` 能看到对应表项（HPA、UBA、目的 CNA、tokenid、size 与请求一致）。
 - 再 POST 删表，`ub-decoder-query` 中该表项消失；最小 UBM 再查询为空。
 
-import / mmap、完整 ubse、预上线 2GB，都不列入本段验收。同 Guest 环回里的 import / mmap 记在 [`stage3-commands.md`](stage3-commands.md)，不计入上面三条。
+import / mmap、写回、完整 ubse、预上线 2GB，都不列入本段验收。同 Guest 环回里的 import / mmap 和写回记在 [`stage3-commands.md`](stage3-commands.md)，不计入上面三条。
 
 ### 2026-12-05（Asia/Shanghai）已经看到的一次
 

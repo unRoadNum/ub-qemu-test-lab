@@ -12,6 +12,11 @@
  * Import and export flags use ALLOW_MMAP=0x1. No Exp13 UBA, tokenid, CNA,
  * or HPA defaults: callers pass live export / topology / control-plane values.
  *
+ * poke / readback are the informal writeback check, not new ioctls.
+ * After the forward compare, poke stores a marker on an existing shmdev
+ * mapping (the import) and msyncs it; readback reads that offset from
+ * another shmdev (the export). Same open/mmap path as fill and compare.
+ *
  * Build on the aarch64 Guest:
  *   gcc -O2 -Wall -o obmm_stage3_helper obmm_stage3_helper.c
  */
@@ -82,6 +87,8 @@ struct obmm_cmd_unimport {
 #define DEV_PATH "/dev/obmm"
 #define DEFAULT_SIZE 0x200000UL
 #define MARKER "STAGE3-LB"
+/* Distinct from MARKER and from the 0xA5 fill. Script passes this explicitly. */
+#define WRITEBACK_MARKER "STAGE3-WB"
 
 static uint64_t parse_u64(const char *s, const char *name)
 {
@@ -109,11 +116,17 @@ static void usage(const char *argv0)
         "  %s fill <mem_id> <size> [marker]\n"
         "  %s import --addr HPA --length SIZE --tokenid T --scna S --dcna D\n"
         "  %s compare <export_mem_id> <import_mem_id> <size>\n"
+        "  %s poke <mem_id> <size> <offset> [marker]\n"
+        "  %s readback <mem_id> <size> <offset> <nbytes>\n"
         "  %s unimport <mem_id>\n"
         "  %s unexport <mem_id>\n"
         "\n"
-        "No Exp13 HPA/UBA/tokenid/CNA defaults. Pass live values.\n",
-        argv0, argv0, argv0, argv0, argv0, argv0);
+        "No Exp13 HPA/UBA/tokenid/CNA defaults. Pass live values.\n"
+        "poke default marker is %s and must not equal the fill marker %s.\n"
+        "poke/readback map <size> bytes of an existing shmdev; offset is\n"
+        "inside that live mapping.\n",
+        argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0,
+        WRITEBACK_MARKER, MARKER);
 }
 
 static int open_ctrl(void)
@@ -375,6 +388,120 @@ static int cmd_compare(int argc, char **argv)
     return 1;
 }
 
+static int range_fits(uint64_t size, uint64_t offset, uint64_t len, const char *what)
+{
+    if (len == 0 || offset > size || len > size - offset) {
+        fprintf(stderr, "%s range does not fit in map size 0x%" PRIx64
+                " (offset 0x%" PRIx64 " len %" PRIu64 ")\n",
+                what, size, offset, len);
+        return 0;
+    }
+    return 1;
+}
+
+static int cmd_poke(int argc, char **argv)
+{
+    uint64_t mem_id, size, offset;
+    const char *marker = WRITEBACK_MARKER;
+    char path[64];
+    int shm;
+    void *p;
+    size_t mlen;
+
+    if (argc < 3 || argc > 4) {
+        usage("obmm_stage3_helper");
+        return 2;
+    }
+    mem_id = parse_u64(argv[0], "mem_id");
+    size = parse_u64(argv[1], "size");
+    offset = parse_u64(argv[2], "offset");
+    if (argc == 4)
+        marker = argv[3];
+    mlen = strlen(marker);
+    if (mlen == 0 || mlen > 64) {
+        fprintf(stderr, "bad marker\n");
+        return 2;
+    }
+    if (!strcmp(marker, MARKER)) {
+        fprintf(stderr, "poke marker must differ from fill marker %s\n", MARKER);
+        return 2;
+    }
+    if (!range_fits(size, offset, (uint64_t)mlen, "poke"))
+        return 2;
+
+    printf("poke mem_id=%" PRIu64 " offset=0x%" PRIx64 " len=%zu marker=%s\n",
+           mem_id, offset, mlen, marker);
+    fflush(stdout);
+
+    if (open_shm(mem_id, &shm, path, sizeof(path)) < 0)
+        return 1;
+    p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, shm, 0);
+    if (p == MAP_FAILED) {
+        perror("mmap poke");
+        close(shm);
+        return 1;
+    }
+    memcpy((unsigned char *)p + offset, marker, mlen);
+    if (msync(p, size, MS_SYNC) < 0) {
+        perror("msync poke");
+        munmap(p, size);
+        close(shm);
+        return 1;
+    }
+    printf("POKE ok mem_id=%" PRIu64 " offset=0x%" PRIx64 " len=%zu marker=%s\n",
+           mem_id, offset, mlen, marker);
+    munmap(p, size);
+    close(shm);
+    return 0;
+}
+
+static int cmd_readback(int argc, char **argv)
+{
+    uint64_t mem_id, size, offset, nbytes, i;
+    char path[64];
+    int shm;
+    void *p;
+    const volatile unsigned char *vp;
+
+    if (argc != 4) {
+        usage("obmm_stage3_helper");
+        return 2;
+    }
+    mem_id = parse_u64(argv[0], "mem_id");
+    size = parse_u64(argv[1], "size");
+    offset = parse_u64(argv[2], "offset");
+    nbytes = parse_u64(argv[3], "nbytes");
+    if (nbytes == 0 || nbytes > 64) {
+        fprintf(stderr, "nbytes must be 1..64\n");
+        return 2;
+    }
+    if (!range_fits(size, offset, nbytes, "readback"))
+        return 2;
+
+    printf("readback mem_id=%" PRIu64 " offset=0x%" PRIx64 " len=%" PRIu64 "\n",
+           mem_id, offset, nbytes);
+    fflush(stdout);
+
+    if (open_shm(mem_id, &shm, path, sizeof(path)) < 0)
+        return 1;
+    p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, shm, 0);
+    if (p == MAP_FAILED) {
+        perror("mmap readback");
+        close(shm);
+        return 1;
+    }
+    vp = (const volatile unsigned char *)p;
+    printf("READBACK ok mem_id=%" PRIu64 " offset=0x%" PRIx64
+           " len=%" PRIu64 " hex=",
+           mem_id, offset, nbytes);
+    for (i = 0; i < nbytes; i++)
+        printf("%02x", vp[offset + i]);
+    printf("\n");
+    munmap(p, size);
+    close(shm);
+    return 0;
+}
+
 static int cmd_unimport(int argc, char **argv)
 {
     struct obmm_cmd_unimport cmd;
@@ -438,6 +565,10 @@ int main(int argc, char **argv)
         return cmd_import(argc - 2, argv + 2);
     if (!strcmp(cmd, "compare"))
         return cmd_compare(argc - 2, argv + 2);
+    if (!strcmp(cmd, "poke"))
+        return cmd_poke(argc - 2, argv + 2);
+    if (!strcmp(cmd, "readback"))
+        return cmd_readback(argc - 2, argv + 2);
     if (!strcmp(cmd, "unimport"))
         return cmd_unimport(argc - 2, argv + 2);
     if (!strcmp(cmd, "unexport"))
