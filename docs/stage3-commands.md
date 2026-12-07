@@ -214,7 +214,7 @@ python3 stage3_loopback.py \
 3. 在 export 侧写入标记 `STAGE3-LB` 和一段确定的填充。
 4. 调用现有 `ubm_client.py add`，带上这些活参数，并打印完整请求 JSON。解析响应里的十进制 `hpa` / `handle`。
 5. import 的 `addr` 只用这个 `hpa`，再加上活的 tokenid / scna / dcna / size。然后 mmap，做第一次读，再比对整段。长度用这次 export 打印的 size。
-6. 比对成功后、unimport 之前做写回：在 import 映射的偏移 `0x1000` 写入 `STAGE3-WB`，`msync`，再从 export 的 `obmm_shmdev` 读同一偏移。细节、期望的 QEMU 日志和 cache 说明见「写回」。
+6. 比对成功后、unimport 之前做写回：在 import 映射的偏移 `0x1000` 写入 `STAGE3-WB`，不 `msync`，再从 export 的 `obmm_shmdev` 读同一偏移。细节、期望的 QEMU 日志和 cache 说明见「写回」。
 7. 写回成功后 unimport、按返回的 handle delete、再 unexport。失败时（含写回失败），已经做出来的 import 会 unimport，export 和 decoder 表项留着，便于在宿主机看 `ub-decoder-query` 和 `ub-decoder: hit ... write`。
 
 成功后若要暂时留着设备节点：
@@ -251,7 +251,7 @@ python3 stage3_loopback.py \
 - 偏移 `0x1000`。落在这次 import 的长度里面。默认 export 是 2MiB，实际长度用 helper 打印的 size，不另假设一份大小。这个偏移过了开头的 `STAGE3-LB`。该处的填充字节是 `0xA5 ^ (offset & 0xff)`，不是标记本身。
 - 标记 `STAGE3-WB`（9 字节）。和填充标记 `STAGE3-LB` 不同。按现有 fill 规则生成的 2MiB 里也没有这 9 个字节。
 
-helper 没有新的 ioctl。`poke <import_mem_id> <size> 0x1000 STAGE3-WB` 按 fill/compare 的方式打开 `/dev/obmm_shmdev<import_mem_id>`，`mmap` 这次的 size，在该偏移写入标记并 `msync(..., MS_SYNC)`。`readback <export_mem_id> <size> 0x1000 9` 同样 `mmap` export 的 shmdev，读同一偏移，打出 `hex=`。编排脚本比较这两边。UBA、tokenid、scna、dcna、hpa 仍只用本次 export、sysfs 和控制面返回值。不把 Exp13 的 tokenid 66、uba、scna/dcna 或 HPA `0x40000000000` 写成新的默认值。`0x1000` 和 `STAGE3-WB` 只是这次写回实验自己的位置和标记。
+helper 没有新的 ioctl。`poke <import_mem_id> <size> 0x1000 STAGE3-WB` 按 fill/compare 的方式打开 `/dev/obmm_shmdev<import_mem_id>`，`mmap` 这次的 size，在该偏移写入标记，不 `msync`。`readback <export_mem_id> <size> 0x1000 9` 同样 `mmap` export 的 shmdev，读同一偏移，打出 `hex=`。编排脚本比较这两边。UBA、tokenid、scna、dcna、hpa 仍只用本次 export、sysfs 和控制面返回值。不把 Exp13 的 tokenid 66、uba、scna/dcna 或 HPA `0x40000000000` 写成新的默认值。`0x1000` 和 `STAGE3-WB` 只是这次写回实验自己的位置和标记。
 
 成功时 Guest 上应出现：
 

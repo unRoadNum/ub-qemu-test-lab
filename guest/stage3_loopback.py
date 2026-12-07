@@ -13,8 +13,8 @@
   4) import 的 addr 只用控制面返回的 hpa（再加活的 tokenid / scna / dcna / size）。
      handle 只留给事后 delete。
   5) mmap、第一次读、与 export 侧做全量比对。
-  6) 比对成功后、unimport 之前：在 import 映射的固定偏移写入标记 STAGE3-WB，
-     msync，再从 export 的 obmm_shmdev 读同一偏移并比较。
+  6) 比对成功后、unimport 之前：在 import 映射的固定偏移写入标记 STAGE3-WB
+     （不 msync），再从 export 的 obmm_shmdev 读同一偏移并比较。
 
 本步成功 = 加表之后 import 命中、正向内容一致，并且 export 侧能看见写回标记。
 加表时 QEMU 可能仍打 control-plane 文档里已记录的

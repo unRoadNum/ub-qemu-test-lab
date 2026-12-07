@@ -14,8 +14,8 @@
  *
  * poke / readback are the informal writeback check, not new ioctls.
  * After the forward compare, poke stores a marker on an existing shmdev
- * mapping (the import) and msyncs it; readback reads that offset from
- * another shmdev (the export). Same open/mmap path as fill and compare.
+ * mapping (the import) and does not msync it; readback reads that offset
+ * from another shmdev (the export). Same open/mmap path as fill and compare.
  *
  * Build on the aarch64 Guest:
  *   gcc -O2 -Wall -o obmm_stage3_helper obmm_stage3_helper.c
@@ -442,12 +442,6 @@ static int cmd_poke(int argc, char **argv)
         return 1;
     }
     memcpy((unsigned char *)p + offset, marker, mlen);
-    if (msync(p, size, MS_SYNC) < 0) {
-        perror("msync poke");
-        munmap(p, size);
-        close(shm);
-        return 1;
-    }
     printf("POKE ok mem_id=%" PRIu64 " offset=0x%" PRIx64 " len=%zu marker=%s\n",
            mem_id, offset, mlen, marker);
     munmap(p, size);
