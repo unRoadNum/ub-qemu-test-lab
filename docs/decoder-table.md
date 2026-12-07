@@ -18,6 +18,10 @@ Decoder 是 QEMU 里一张可查询、由控制面写入的表。CPU 访问 MAR 
 
 <p style="color: red; font-weight: bold;">在只有一个 Guest、一条 ubus.0、一台 ummu.0 的情况下，又用环回把「对端」做在本机里，所以走表才落回这台本机 UMMU。这是同机模拟对端的接法，是我们自己的模拟环境导致的，并不是理论上合理的做法。按协议，对端设备的 UMMU 和本机 UBC 的 UMMU 不是同一台。</p>
 
+在单 Guest 环回里，走表按 dest CNA 找到 peer 后，用 `ub_dev_get_ueid()` 读 peer 的 `ueid_low`，再到本机 `ummu.0` 的 kvtbl 里查 `dst_eid → tecte_tag`。kvtbl 里现有的 `0x2` 对上的是 Guest 写在 Controller（`ubc0`）上的 user，不是 peer 的 entity ID（加载驱动后 `cfg0:eid` 是 `0x3`），也不是命令行 `eid=`。原先加载驱动后 peer 的 `ueid_low` 仍是 0，所以会先出现 `cannot find tecte_tag by dst_eid 0x0`，再靠 tokenid 回退命中。
+
+按协议，UEID 是「谁在使用这个 entity」。这套环回只有一个 Guest，对端做在本机，这个 user 就是 Controller 上已经写下的那个。因此 QEMU 在 Guest 把 UEID 写入 `ubc0` 的配置空间之后，把同一个值同步到同总线上的环回 peer，不在设备初始化时写，不写死 `0x2`，也不把命令行 `eid=` 填进 `ueid_low`。这是同机环回的实验室接法，不是协议要求对端必须抄一份本地 Controller 的 UEID；真对端会由那边的软件写自己的 user。走表路径本身不变。
+
 ## 已经看到的结果
 
 2026-12-02 在用户的 openEuler QEMU 8.2 树上打过这张补丁（`patch -p1`，`ninja qemu-system-aarch64`，`cp -a` 到 `/root/ub-qemu/qemu-system-aarch64`，没有 `ninja install`，没有 `rpmbuild -bc`），并在单 Guest 环回里跑过。过程是非正式记录，不是正式 P3，见 [decoder-verify-notes.md](decoder-verify-notes.md)。
