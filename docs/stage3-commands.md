@@ -2,11 +2,15 @@
 
 非正式实验室步骤。把已经合入的控制面（最小 UBM + 宿主机代理 + SSH 反向转发）和数据面（QEMU Decoder 表）串成同一次 Guest 运行：
 
-**export 2MiB → 用这次 export 和 sysfs 的活参数加表 → 只 import 返回的 hpa → mmap，再做全量比对。**
+**export 2MiB → 用这次 export 和 sysfs 的活参数加表 → 只 import 返回的 hpa → mmap，做全量比对 → 在已经 import 的映射上写回一个标记，再从 export 的 `obmm_shmdev` 读回。**
 
 程序在 [`guest/obmm_stage3_helper.c`](../guest/obmm_stage3_helper.c) 和 [`guest/stage3_loopback.py`](../guest/stage3_loopback.py)。控制面怎么启动，细节以 [`control-plane/README.md`](../control-plane/README.md) 为准。`run_qemu.sh` 里如果还留着 guestfwd，见 [`run_qemu-guestfwd.md`](run_qemu-guestfwd.md)。
 
-**这是非正式记录，不是正式 T02/P3，也不是阶段 4 的 Exp13 验收。** 本步不改 QEMU，不改 Decoder 数据面，不改最小 UBM 的实现。公开材料里没有 UBFM 模块名或 ioctl，这里也不编造。加表时若出现控制面文档里已记录的 `ub-decoder: add warning: dest CNA ... is not visible in this QEMU yet`，以及走表时的 `cannot find tecte_tag by dst_eid 0x0`，都是已知告警，不挡本步。不要为此加 QEMU 拓扑模型。
+**这是非正式记录，不是正式 T02/P3，也不是阶段 4 的 Exp13 验收。** 本步不改 QEMU，不改 Decoder 数据面，不改最小 UBM，也不改南向脚本。公开材料里没有 UBFM 模块名或 ioctl，这里也不编造。写回只在 Guest 里对已经 import 的映射做 store，再从 export 的 shmdev 读。QEMU 里的写路径已经存在，本步不改它。
+
+加表时若出现控制面文档里已记录的 `ub-decoder: add warning: dest CNA ... is not visible in this QEMU yet`，这是已知告警，不挡本步。不要为此加 QEMU 拓扑模型。
+
+当前单 Guest 环回里，走表应出现 `success get tecte_tag(0x0) by dst_eid(0x2)`。这个 dest EID 来自已经合入的 UEID 同步：Guest 写到 Controller（`ubc0`）的 user 被抄到同总线上的环回 peer，不是本测试新写的常数，本步不改那条路径。2026-12-05 那次核对还在这条同步之前，日志里是 `cannot find tecte_tag by dst_eid 0x0`，见文末记录，不要把它当成现在的期望日志。
 
 时区：Asia/Shanghai。
 
@@ -17,17 +21,20 @@
 Guest 上 `stage3_loopback.py` 最后应出现：
 
 ```
+writeback offset 0x1000 len 9 match
 ==== SUCCESS ====
-import after add + full compare match
+import after add + full compare match + writeback match
 ```
 
-helper 的比对行是：
+helper 的正向比对行仍是（出现在写回之前）：
 
 ```
 len 2097152 2097152 match
 ```
 
-import 后第一次读的前 8 字节应是填充标记 `STAGE3-LB` 的前 8 个字符 `STAGE3-L`。宿主机代理日志里应有对应的 `HMP <= ub-decoder-add ...`。脚本默认在比对成功后立刻 delete；要在表还在的时候 `ub-decoder-query`，运行时加 `--keep`。断开 `socat` 用 Ctrl-C，不要输入 `quit` / `exit`。
+import 后第一次读的前 8 字节应是填充标记 `STAGE3-LB` 的前 8 个字符 `STAGE3-L`。写回标记是另一串 `STAGE3-WB`，写在偏移 `0x1000`，不是这 8 个字节。宿主机代理日志里应有对应的 `HMP <= ub-decoder-add ...`。脚本默认在写回成功后立刻 delete；要在表还在的时候 `ub-decoder-query`，运行时加 `--keep`。断开 `socat` 用 Ctrl-C，不要输入 `quit` / `exit`。
+
+这次 store 在 QEMU 里应打 `ub-decoder: hit ... write`。走表仍应是 `success get tecte_tag(0x0) by dst_eid(0x2)`。标记、偏移和 `skip_cache_maintain=1` 的可见性说明见下面「写回」。
 
 UBA、tokenid、scna、dcna、hpa、handle 每次以程序打印的活值为准。2026-12-05 那次碰巧和先前 Exp13 用过的数相同，原因写在文末的核对记录里，不是这套程序的默认值。
 
@@ -36,6 +43,7 @@ UBA、tokenid、scna、dcna、hpa、handle 每次以程序打印的活值为准�
 - add 之前：`min UBM socket missing`。最小 UBM 没起来，或南向 `25001` 不通。
 - import 时 `Bus error`，或宿主机 `ub-decoder: miss`。表没加上，或 import 的 `addr` 不是返回的 hpa。
 - `len ... MISMATCH`。访问命中了，内容不一致。
+- `writeback mismatch`。正向比对已经 match，export 侧没有读到 `STAGE3-WB`。先看 QEMU 有没有 `ub-decoder: hit ... write`。有的话按「写回」里的 cache 说明处理，不要立刻改 QEMU。
 - `No ubc has cna of 0`，或 `not a known scna`。`scna` 没有从 sysfs 读到，被当成了 0。
 
 ---
@@ -50,7 +58,7 @@ UBA、tokenid、scna、dcna、hpa、handle 每次以程序打印的活值为准�
 modprobe obmm mempool_size=16M skip_cache_maintain=1
 ```
 
-mempool 用 `16M` 就够这次 2MiB。加载后再确认 `/dev/obmm` 存在。
+mempool 用 `16M` 就够这次 2MiB。加载后再确认 `/dev/obmm` 存在。`skip_cache_maintain=1` 会跳过内核 cache 维护。QEMU 已经打出 `ub-decoder: hit ... write` 而 export 侧仍是旧填充时，先当成可见性 / cache 问题，不要立刻改 QEMU。说明见「写回」。
 
 - 最小 UBM 已经在 Guest：`/root/ub-min-ubm/min_ubm.py`、`/root/ub-min-ubm/ubm_client.py`。仓库里的对应文件是 `control-plane/guest/`。
 - 宿主机代理：`/root/ub-qemu/min-ubm/ub_decoder_proxy.py`（仓库里是 `control-plane/host/ub_decoder_proxy.py`）。
@@ -205,8 +213,9 @@ python3 stage3_loopback.py \
 2. `export` 2MiB，打印这次的 `uba` / `tokenid` / `size` / `mem_id`。
 3. 在 export 侧写入标记 `STAGE3-LB` 和一段确定的填充。
 4. 调用现有 `ubm_client.py add`，带上这些活参数，并打印完整请求 JSON。解析响应里的十进制 `hpa` / `handle`。
-5. import 的 `addr` 只用这个 `hpa`，再加上活的 tokenid / scna / dcna / size。然后 mmap，做第一次读，再比对整段 2MiB。
-6. 成功后 unimport、按返回的 handle delete、再 unexport。失败时，已经做出来的 import 会 unimport，export 和 decoder 表项留着，便于在宿主机 `ub-decoder-query`。
+5. import 的 `addr` 只用这个 `hpa`，再加上活的 tokenid / scna / dcna / size。然后 mmap，做第一次读，再比对整段。长度用这次 export 打印的 size。
+6. 比对成功后、unimport 之前做写回：在 import 映射的偏移 `0x1000` 写入 `STAGE3-WB`，`msync`，再从 export 的 `obmm_shmdev` 读同一偏移。细节、期望的 QEMU 日志和 cache 说明见「写回」。
+7. 写回成功后 unimport、按返回的 handle delete、再 unexport。失败时（含写回失败），已经做出来的 import 会 unimport，export 和 decoder 表项留着，便于在宿主机看 `ub-decoder-query` 和 `ub-decoder: hit ... write`。
 
 成功后若要暂时留着设备节点：
 
@@ -231,6 +240,46 @@ python3 stage3_loopback.py \
 
 ---
 
+## 写回
+
+全量比对成功之后、unimport 之前，`stage3_loopback.py` 做一次反向检查。正向路径已经确认：export 填好之后，import 映射经 QEMU Decoder / UMMU 环回能读到同一份内容。反向路径是：对 import 映射的 store，应走同一条翻译，出现在 export 侧的 `obmm_shmdev` 页上。
+
+这仍是非正式实验，不是正式 T02/P3，也不是阶段 4 的 Exp13 验收。不改 `qemu/`，不改最小 UBM，不改南向脚本。不新造 UBFM 模块名或 ioctl。
+
+脚本使用的固定位置和标记：
+
+- 偏移 `0x1000`。落在这次 import 的长度里面。默认 export 是 2MiB，实际长度用 helper 打印的 size，不另假设一份大小。这个偏移过了开头的 `STAGE3-LB`。该处的填充字节是 `0xA5 ^ (offset & 0xff)`，不是标记本身。
+- 标记 `STAGE3-WB`（9 字节）。和填充标记 `STAGE3-LB` 不同。按现有 fill 规则生成的 2MiB 里也没有这 9 个字节。
+
+helper 没有新的 ioctl。`poke <import_mem_id> <size> 0x1000 STAGE3-WB` 按 fill/compare 的方式打开 `/dev/obmm_shmdev<import_mem_id>`，`mmap` 这次的 size，在该偏移写入标记并 `msync(..., MS_SYNC)`。`readback <export_mem_id> <size> 0x1000 9` 同样 `mmap` export 的 shmdev，读同一偏移，打出 `hex=`。编排脚本比较这两边。UBA、tokenid、scna、dcna、hpa 仍只用本次 export、sysfs 和控制面返回值。不把 Exp13 的 tokenid 66、uba、scna/dcna 或 HPA `0x40000000000` 写成新的默认值。`0x1000` 和 `STAGE3-WB` 只是这次写回实验自己的位置和标记。
+
+成功时 Guest 上应出现：
+
+```
+writeback offset 0x1000 len 9 match
+==== SUCCESS ====
+import after add + full compare match + writeback match
+```
+
+QEMU 日志：
+
+- 这次 store 应有 `ub-decoder: hit ... write`。实验里的 Decoder 在表命中后把写字节交给 `ummu_loopback_translate()`，再 `address_space_rw(..., is_write)`，日志带 `write`。本步不改这段数据面。
+- 走表仍应是 `success get tecte_tag(0x0) by dst_eid(0x2)`。这个 dest EID 来自已经合入的 UEID 同步，本步不改那条路径，也不把 `0x2` 写进测试程序。
+
+### cache / 可见性
+
+非正式加载是：
+
+```bash
+modprobe obmm mempool_size=16M skip_cache_maintain=1
+```
+
+`skip_cache_maintain=1` 会跳过内核 cache 维护。QEMU 的设备写通常进同一块 RAM，多数时候 export 侧马上能看见新标记。若 QEMU 已经打出 `ub-decoder: hit ... write`，export 侧读回的仍是旧填充，先当成可见性 / cache 问题，不要立刻当成 Decoder 缺陷，也不要为此改 QEMU。
+
+写回失败时脚本打印 `writeback mismatch`（并说明上面这条 cache 判断），然后按现有失败路径清理：unimport 已经做成的 import；decoder 表项和 export 留着，便于在宿主机看 `ub-decoder-query` 和 write 日志。正向比对失败时也是这条清理。写回成功则 unimport、按 handle delete、再 unexport。
+
+---
+
 ## 4. 成功后可选核对（宿主机）
 
 代理按次连接 monitor。查询前不要长时间占着 monitor。
@@ -245,7 +294,7 @@ ub-decoder-query
 
 应能看到与这次 add 一致的表项。断开用 Ctrl-C。没有 `socat` 时可以用 `nc -U /root/ub-qemu/monitor.sock`。
 
-默认清理会在比对成功后立刻 delete。要在表还在的时候查询，用上一节的 `--keep`，看完再在 Guest 里：
+默认清理会在写回成功后立刻 delete。要在表还在的时候查询，用上一节的 `--keep`，看完再在 Guest 里：
 
 ```bash
 python3 /root/ub-min-ubm/ubm_client.py delete --handle <返回的 handle>
@@ -265,7 +314,9 @@ Asia/Shanghai，用户实验室的 Guest。按此前非正式实验加载了 `mo
 - QEMU 在 import 窗口里打了很多 `ub-decoder: hit` 的 8 字节读。其中一条的字段是 `pa=0x400001fa0d8 hpa=0x40000000000 uba=0xffffffffa0d8 dcna=0xc tokenid=66 gpa=0x415fa0d8 read`。已知告警 `cannot find tecte_tag by dst_eid 0x0` 仍出现；走表仍然取到 tcte(66) 并 hit。这条告警不挡结果。没有为它加 QEMU 拓扑模型。
 - 宿主机代理：16:41:56 开始监听。16:42:10 的 client timed out 是 QEMU 留下的 guestfwd 连接，忽略，不是数据通路。当次 `run_qemu.sh` 里还留着 guestfwd，所以代理先于 QEMU。16:50:48 的 HMP `ub-decoder-add 0x40000000000 0x200000 0xffffffe00000 0xc 66 0 0` 加上了 handle=1。16:50:59 的 HMP `ub-decoder-del 1` 成功。删表日志原文里仍能看到 ANSI/回显粘连 `deleted handle=1-decoder-del 1`；删除本身成功。代理在解析 handle 之前会去掉控制序列，本步不改代理。当天稍后 guestfwd 已从 `run_qemu.sh` 去掉，并用 `start_southbound.sh` 在 QEMU 起来之后拉起南向，见 [`control-plane/README.md`](../control-plane/README.md)。那次只核对启动顺序，不是这次环回，也不是正式 T02/P3 或阶段 4 的 Exp13 验收。
 
-这次只说明第三步环回在这台 Guest 上跑通。不是正式 T02/P3，也不是阶段 4 的 Exp13 验收。
+这次脚本还没有写回，所以上面没有 `writeback ... match`，也没有 `ub-decoder: hit ... write`。走表日志是 UEID 同步合入之前的 `cannot find tecte_tag by dst_eid 0x0`。当前单 Guest 环回的期望走表日志是 `success get tecte_tag(0x0) by dst_eid(0x2)`，写回时期望另有 `ub-decoder: hit ... write`，见「成功时长什么样」和「写回」。
+
+这次只说明第三步正向环回在这台 Guest 上跑通。不是正式 T02/P3，也不是阶段 4 的 Exp13 验收。写回还没有在这台 Guest 上核对过。
 
 ---
 
@@ -284,4 +335,4 @@ Asia/Shanghai，用户实验室的 Guest。按此前非正式实验加载了 `mo
 | monitor | `unix:/root/ub-qemu/monitor.sock` |
 | 进 Guest 的 SSH | 宿主机 `127.0.0.1:2222` |
 
-本步不加新南向，不接真实 UBFM，不改 QEMU Decoder 数据面。
+本步不加新南向，不接真实 UBFM，不改 QEMU Decoder 数据面。写回是 Guest 侧的 `poke` / `readback`，不改 QEMU。

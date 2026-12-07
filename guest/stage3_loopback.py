@@ -12,13 +12,19 @@
      不把 Exp13 的 UBA / tokenid / CNA / HPA 当默认值。
   4) import 的 addr 只用控制面返回的 hpa（再加活的 tokenid / scna / dcna / size）。
      handle 只留给事后 delete。
-  5) mmap、第一次读、与 export 侧做全量 2MiB 比对。
+  5) mmap、第一次读、与 export 侧做全量比对。
+  6) 比对成功后、unimport 之前：在 import 映射的固定偏移写入标记 STAGE3-WB，
+     msync，再从 export 的 obmm_shmdev 读同一偏移并比较。
 
-本步成功 = 加表之后 import 命中，并且内容一致。
+本步成功 = 加表之后 import 命中、正向内容一致，并且 export 侧能看见写回标记。
 加表时 QEMU 可能仍打 control-plane 文档里已记录的
-"dest CNA ... is not visible in this QEMU yet"；走表时可能仍打
-"cannot find tecte_tag by dst_eid 0x0"。两者都是已知告警，不挡本步，
+"dest CNA ... is not visible in this QEMU yet"。这是已知告警，不挡本步，
 这里也不补 QEMU 拓扑模型。
+当前单 Guest 环回的走表日志应是
+"success get tecte_tag(0x0) by dst_eid(0x2)"（dest EID 来自已经合入的 UEID 同步）。
+写回成功时还应有 "ub-decoder: hit ... write"。
+非正式加载若带 skip_cache_maintain=1，QEMU 已打 write 而 export 仍是旧数据时，
+先当成可见性 / cache 问题，不在这里改 QEMU。
 """
 
 from __future__ import print_function
@@ -34,6 +40,11 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_SIZE = 0x200000
 MARKER = "STAGE3-LB"
+# Fixed spot inside the live import. Not the STAGE3-LB header, and not equal
+# to the 0xA5 ^ (offset & 0xff) fill at this offset. Keep in sync with
+# WRITEBACK_MARKER in obmm_stage3_helper.c.
+WRITEBACK_MARKER = "STAGE3-WB"
+WRITEBACK_OFFSET = 0x1000
 
 # Official RESTCONF keys — same as ubm_client.py / min_ubm.py
 KEY_ADD = "huawei-vbussw-service:ub-memory-decoder"
@@ -228,6 +239,49 @@ def drive_ubm_add(ubm_client, sock, uba, dcna, tokenid, size, mar_id, decoder_id
     return hpa, handle
 
 
+def parse_readback_hex(text):
+    for line in (text or "").splitlines():
+        m = re.match(r"READBACK ok .* hex=([0-9a-fA-F]+)\s*$", line)
+        if m:
+            return m.group(1).lower()
+    return None
+
+
+def run_writeback(helper, exp_id, imp_id, size):
+    """Store WRITEBACK_MARKER on the import mapping; read it from export."""
+    marker = WRITEBACK_MARKER
+    offset = WRITEBACK_OFFSET
+    raw = marker.encode("ascii")
+    if marker == MARKER:
+        die("writeback marker must differ from fill marker %s" % MARKER)
+    if offset < 0 or offset + len(raw) > size:
+        die("writeback range offset 0x%x len %d does not fit in live size 0x%x"
+            % (offset, len(raw), size))
+    log("==== 5) writeback (import store -> export shmdev) ====")
+    log("writeback marker=%s offset=0x%x len=%d on import_mem_id=%d; "
+        "read back from export_mem_id=%d (live size 0x%x)"
+        % (marker, offset, len(raw), imp_id, exp_id, size))
+    run_helper(helper, [
+        "poke", str(imp_id), hex(size), hex(offset), marker,
+    ])
+    p = run_helper(helper, [
+        "readback", str(exp_id), hex(size), hex(offset), str(len(raw)),
+    ])
+    got = parse_readback_hex(p.stdout)
+    expect = "".join("%02x" % b for b in raw)
+    if got is None:
+        die("readback did not print a hex line")
+    if got != expect:
+        die(
+            "writeback mismatch at offset 0x%x: export hex=%s wrote %s (hex=%s). "
+            "If QEMU already logged 'ub-decoder: hit ... write', treat this as a "
+            "skip_cache_maintain=1 visibility/cache issue first, not a Decoder bug "
+            "and not a reason to patch QEMU."
+            % (offset, got, marker, expect)
+        )
+    log("writeback offset 0x%x len %d match" % (offset, len(raw)))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description="Stage 3 same-guest loopback (informal; not formal T02/P3, not stage-4 Exp13 acceptance)"
@@ -333,12 +387,21 @@ def main(argv=None):
             failed = True
             die("compare did not report match", rc=1)
 
+        # 5) writeback before unimport. die() sets failed via the handler
+        # below, then finally unimports and leaves the decoder handle and
+        # export for inspection — same path as a compare failure.
+        run_writeback(helper, exp_id, imp_id, size)
+
         log("==== SUCCESS ====")
-        log("import after add + full compare match")
+        log("import after add + full compare match + writeback match")
         log("summary: export_mem_id=%d import_mem_id=%d uba=0x%x tokenid=%u "
-            "dcna=0x%x scna=0x%x hpa=0x%x handle=%d size=0x%x"
-            % (exp_id, imp_id, uba, tokenid, dcna, scna, hpa, handle, size))
+            "dcna=0x%x scna=0x%x hpa=0x%x handle=%d size=0x%x "
+            "writeback_offset=0x%x writeback_marker=%s"
+            % (exp_id, imp_id, uba, tokenid, dcna, scna, hpa, handle, size,
+               WRITEBACK_OFFSET, WRITEBACK_MARKER))
         log("This is stage-3 informal success only — not formal T02/P3, not stage-4 Exp13 acceptance.")
+        log("QEMU on the store should log 'ub-decoder: hit ... write'. "
+            "Walk should still be 'success get tecte_tag(0x0) by dst_eid(0x2)'.")
         return 0
 
     except SystemExit:
