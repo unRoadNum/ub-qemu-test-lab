@@ -85,6 +85,85 @@ diff -ruN a/hw/ub/meson.build b/hw/ub/meson.build
 diff -ruN a/hw/ub/ub.c b/hw/ub/ub.c
 --- a/hw/ub/ub.c
 +++ b/hw/ub/ub.c
+@@ -467,3 +467,62 @@
++/*
++ * Lab same-machine loopback only (docs/decoder-table.md). After the
++ * guest programs ueid_low/ueid_high on the controller, copy those same
++ * registers onto ub-endp peers on this bus. The walk still calls
++ * ub_dev_get_ueid() on the peer. Not at realize, not a hardcoded 0x2,
++ * and not the command-line eid= property. A real remote peer is
++ * programmed by its own software; this is not a protocol rule.
++ */
++static void ub_loopback_sync_ueid_to_peers(UBDevice *ubc)
++{
++    BusControllerState *s;
++    UBDevice *peer;
++    uint64_t off;
++    const size_t nbytes = sizeof(uint64_t) * 2;
++    int npeers;
++
++    if (!ubc || !ubc->config) {
++        return;
++    }
++
++    off = ub_cfg_offset_to_emulated_offset(UB_CFG0_DEV_UEID_OFFSET, true);
++    if (off + nbytes < off || off + nbytes > ub_emulated_config_size()) {
++        return;
++    }
++
++    QLIST_FOREACH(s, &ub_bus_controllers, node) {
++        if (!s->ubc_dev || UB_DEVICE(s->ubc_dev) != ubc || !s->bus) {
++            continue;
++        }
++        npeers = 0;
++        QLIST_FOREACH(peer, &s->bus->devices, node) {
++            if (peer == ubc || !peer->config) {
++                continue;
++            }
++            /* QOM type of the lab loopback peer (-device ub-endp). */
++            if (!object_dynamic_cast(OBJECT(peer), "ub-endp")) {
++                continue;
++            }
++            npeers++;
++            if (!memcmp(peer->config + off, ubc->config + off, nbytes)) {
++                continue;
++            }
++            memcpy(peer->config + off, ubc->config + off, nbytes);
++            qemu_log("ub-loopback: sync ueid %s -> %s ueid_low=0x%" PRIx64
++                     " ueid_high=0x%" PRIx64 "\n",
++                     ubc->qdev.id ? ubc->qdev.id : ubc->name,
++                     peer->qdev.id ? peer->qdev.id : peer->name,
++                     ub_get_quad(ubc->config + off),
++                     ub_get_quad(ubc->config + off + sizeof(uint64_t)));
++        }
++        if (npeers == 0) {
++            qemu_log("ub-loopback: controller %s wrote UEID but %s has no "
++                     "ub-endp; not copied\n",
++                     ubc->qdev.id ? ubc->qdev.id : ubc->name,
++                     s->bus->qbus.name ? s->bus->qbus.name : "ubus");
++        }
++    }
++}
++
+ int ub_default_write_config(UBDevice *dev, uint64_t offset,
+                             uint32_t *val, uint32_t dw_mask)
+ {
+@@ -495,6 +554,15 @@
+     if (ranges_overlap(offset, DWORD_SIZE, UB_CFG1_DEV_RS_ACCESS_EN_OFFSET, DWORD_SIZE)) {
+         ub_update_mappings(dev);
+     }
++
++    /*
++     * Guest write of the controller UEID registers. Mirror those bytes
++     * onto same-bus ub-endp peers. See docs/decoder-table.md.
++     */
++    if (ranges_overlap(offset, DWORD_SIZE, UB_CFG0_DEV_UEID_OFFSET,
++                       sizeof(uint64_t) * 2)) {
++        ub_loopback_sync_ueid_to_peers(dev);
++    }
+     return 0;
+ }
+ 
 @@ -1273,6 +1273,65 @@
      return *(uint32_t *)(udev->config + offset);
  }

@@ -14,6 +14,8 @@
 
 Decoder 是 QEMU 里一张可查询、由控制面写入的表。CPU 访问 MAR CC 窗口时按本端 PA（`obmm_import` mmap 的那份 PA）查表；命中后用表项里的 (UBA, dest CNA, tokenid) 走本 Guest 已有的 UMMU walker（`ummu_loopback_translate()`）；未命中或走表失败仍是 `MEMTX_DECODE_ERROR`，Guest 侧仍是 SIGBUS。路径是可编程表加上现有 UMMU 走表，不是把某段 PA 别名到某段 UBA。HPA、UBA、CNA、tokenid 都由配表写入，不写死在模型里。Exp13 用过的数值只出现在测试命令和 Guest 测试程序里。
 
+同一张补丁还有一处同机环回接法：Guest 把 UEID 写入本机 Controller（`ubc0`）配置空间之后，把刚写下的 `ueid_low` / `ueid_high` 抄到同总线上的 `ub-endp`。不在设备初始化时写，不写死 `0x2`，也不把命令行 `eid=` 填进 `ueid_low`。走表仍按 dest CNA 找到 peer，再用 `ub_dev_get_ueid()` 读 peer。这不是协议要求真对端抄本地 Controller 的 UEID。说明见 [docs/decoder-table.md](../../docs/decoder-table.md)。
+
 ## 应用与编译
 
 不要 `ninja install`，不要 `rpmbuild -bc`（会重新解包，丢掉已经打上的补丁），不要覆盖 `/usr/bin`。只编 `qemu-system-aarch64`，再拷到现有启动脚本用的绝对路径。继续用 `/root/ub-qemu/qemu-system-aarch64` 和 `-L /usr/share/qemu`。
