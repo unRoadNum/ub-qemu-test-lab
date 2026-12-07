@@ -16,6 +16,8 @@ Decoder 是 QEMU 里一张可查询、由控制面写入的表。CPU 访问 MAR 
 
 单 Guest 环回：dest CNA 必须是本 QEMU 里已有的实体或端口 CNA。没有实现官方硬件 cmdq、MATT、`QUERY_UB_MEM_ROUTE_CMD`、TCG USI 或同节点 SHARE。NC 窗口仍未映射。没有 Decoder TLB，每次访问都走表。
 
+<p style="color: red; font-weight: bold;">在只有一个 Guest、一条 ubus.0、一台 ummu.0 的情况下，又用环回把「对端」做在本机里，所以走表才落回这台本机 UMMU。这是同机模拟对端的接法，是我们自己的模拟环境导致的，并不是理论上合理的做法。按协议，对端设备的 UMMU 和本机 UBC 的 UMMU 不是同一台。</p>
+
 ## 已经看到的结果
 
 2026-12-02 在用户的 openEuler QEMU 8.2 树上打过这张补丁（`patch -p1`，`ninja qemu-system-aarch64`，`cp -a` 到 `/root/ub-qemu/qemu-system-aarch64`，没有 `ninja install`，没有 `rpmbuild -bc`），并在单 Guest 环回里跑过。过程是非正式记录，不是正式 P3，见 [decoder-verify-notes.md](decoder-verify-notes.md)。
