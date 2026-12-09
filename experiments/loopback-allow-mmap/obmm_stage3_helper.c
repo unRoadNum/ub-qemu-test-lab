@@ -1,7 +1,7 @@
 /*
  * Route C plan stage 3 — small OBMM helper for the same-guest loopback.
  *
- * Informal lab tool only. Not Exp13 acceptance.
+ * Informal lab tool only.
  *
  * ioctl layouts match official include/uapi/ub/obmm.h (oe2403sp4 / OLK-6.6)
  * and the already-verified guest/obmm_import_only.c / obmm_unimport.c in

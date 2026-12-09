@@ -19,5 +19,5 @@
 
 ## 已有子目录
 
-- [loopback-allow-mmap/](loopback-allow-mmap/)：已跑通的单 Guest 环回，作为基线。import 使用 `OBMM_IMPORT_FLAG_ALLOW_MMAP`。这是非正式环回，不是 Exp13 验收。
+- [loopback-allow-mmap/](loopback-allow-mmap/)：已跑通的单 Guest 环回，作为基线。import 使用 `OBMM_IMPORT_FLAG_ALLOW_MMAP`。这是非正式环回。
 - [page-attrs-allow-mmap/](page-attrs-allow-mmap/)：第 2 条。目前只有观察步骤，还没有这次实验的结果。

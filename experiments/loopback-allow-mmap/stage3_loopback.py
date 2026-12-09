@@ -3,7 +3,7 @@
 """Route C plan stage 3 — same-guest export → min-UBM add → import returned HPA.
 
 Informal lab stitch of already-verified control plane + data plane.
-Not stage-4 Exp13 acceptance. No real UBFM.
+No real UBFM.
 
 Flow:
   1) OBMM export 2MiB (ALLOW_MMAP); read live uba / tokenid / size from ioctl.
@@ -335,7 +335,7 @@ def main(argv=None):
         log("summary: export_mem_id=%d import_mem_id=%d uba=0x%x tokenid=%u "
             "dcna=0x%x scna=0x%x hpa=0x%x handle=%d size=0x%x"
             % (exp_id, imp_id, uba, tokenid, dcna, scna, hpa, handle, size))
-        log("This is stage-3 informal success only — not Exp13 acceptance.")
+        log("This is stage-3 informal success only.")
         return 0
 
     except SystemExit:
