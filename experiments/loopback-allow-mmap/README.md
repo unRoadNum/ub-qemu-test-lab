@@ -4,7 +4,7 @@
 
 顺序是：export，用活参数让最小 UBM 加 Decoder 表，再用返回的 HPA 做 import，然后 mmap 并全量比对。import 的 flags 是 `OBMM_IMPORT_FLAG_ALLOW_MMAP`。
 
-这是非正式环回。不是正式 T02/P3，也不是 Exp13 验收。它没有验证 UBS Engine 的 FD、SHM、ADDR 三种借用。
+这是非正式环回。不是 Exp13 验收。它没有验证 UBS Engine 的 FD、SHM、ADDR 三种借用。
 
 ## 文件
 

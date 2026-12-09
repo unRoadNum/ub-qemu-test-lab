@@ -4,7 +4,7 @@
 
 **export 2MiB → 用本次 export / sysfs 的活参数加表 → 用返回的 hpa 做 import → mmap 读写比对。**
 
-不是第四步 Exp13 验收，不是正式 T02/P3。不要改 QEMU，不要开 PR。QEMU 若打印 `dest CNA is not visible in this QEMU yet`，本步已知且不挡；不要为此加 QEMU 拓扑模型。
+不是第四步 Exp13 验收。不要改 QEMU，不要开 PR。QEMU 若打印 `dest CNA is not visible in this QEMU yet`，本步已知且不挡；不要为此加 QEMU 拓扑模型。
 
 时区：Asia/Shanghai。
 

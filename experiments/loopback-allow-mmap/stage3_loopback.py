@@ -3,7 +3,7 @@
 """Route C plan stage 3 — same-guest export → min-UBM add → import returned HPA.
 
 Informal lab stitch of already-verified control plane + data plane.
-Not formal T02/P3. Not stage-4 Exp13 acceptance. No real UBFM.
+Not stage-4 Exp13 acceptance. No real UBFM.
 
 Flow:
   1) OBMM export 2MiB (ALLOW_MMAP); read live uba / tokenid / size from ioctl.
@@ -227,7 +227,7 @@ def drive_ubm_add(ubm_client, sock, uba, dcna, tokenid, size, mar_id, decoder_id
 
 def main(argv=None):
     ap = argparse.ArgumentParser(
-        description="Stage 3 same-guest loopback (informal; not T02/P3)"
+        description="Stage 3 same-guest loopback (informal)"
     )
     ap.add_argument("--helper", default=None,
                     help="path to obmm_stage3_helper binary")
@@ -335,7 +335,7 @@ def main(argv=None):
         log("summary: export_mem_id=%d import_mem_id=%d uba=0x%x tokenid=%u "
             "dcna=0x%x scna=0x%x hpa=0x%x handle=%d size=0x%x"
             % (exp_id, imp_id, uba, tokenid, dcna, scna, hpa, handle, size))
-        log("This is stage-3 informal success only — not Exp13 acceptance, not T02/P3.")
+        log("This is stage-3 informal success only — not Exp13 acceptance.")
         return 0
 
     except SystemExit:
