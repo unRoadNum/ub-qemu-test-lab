@@ -10,6 +10,7 @@ QEMU 侧已放入 drain stub、MAR access log 和可编程 Decoder 表三张补�
 - `guest/`：我们自己的 export/import 测试程序和构建说明，含第三步环回的 `obmm_stage3_helper.c` 与 `stage3_loopback.py`。不放 Guest 内核或磁盘镜像。启动顺序见 `docs/stage3-commands.md`。
 - `control-plane/`：最小 UBM、对照用小客户端，以及宿主机上只转发 add/del/query 的窄通道代理。南向用 SSH 反向转发，不把 guestfwd 当数据通道。guestfwd 已从实验室 `run_qemu.sh` 去掉、只留 `hostfwd=tcp::2222-:22` 时，先启动 QEMU，等 `ssh -p 2222` 能登录，再在宿主机跑 `control-plane/host/start_southbound.sh`。命令行里若还留着 guestfwd，代理仍须先于 QEMU。运行顺序见 `control-plane/README.md`。
 - `docs/`：四阶段计划、社区邮件笔记和接口设计。阶段划分见 `docs/PLAN.md`。Decoder 表的行为说明和一次非正式验证记录也在这里。最小 UBM 的方案是 `docs/最小UBM控制面方案.md`，guestfwd 为什么不能当数据通道、以及为什么推荐从 `run_qemu.sh` 去掉它，见 `docs/run_qemu-guestfwd.md`。第三步同 Guest 环回的命令、写回步骤、期望的 QEMU 日志和 2026-12-05 核对记录在 `docs/stage3-commands.md`。
+- `experiments/`：按实验分的目录。每个子目录只放该实验自己的程序、步骤和记录。共用的 QEMU 补丁、Guest 小程序和最小 UBM 仍在原来的位置。清单见 `experiments/README.md`。
 - `third_party/`：第三方依赖的位置。UBS Engine 以后以 submodule 放在这里，不把上游源码直接拷进本仓库。
 
 ## 不要提交的内容
