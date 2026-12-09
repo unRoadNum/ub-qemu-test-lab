@@ -2,7 +2,7 @@
 
 第 2 条：在 `ALLOW_MMAP` 的 import 路径上，看页映射、页属性，以及 UB 底层发生了什么。
 
-第 3 条（一次写什么时候算写出去）也记在这个目录，不另建目录。代码结论和这次运行看到的现象在 [ub-cache-discussion.md](ub-cache-discussion.md)。`remote_numa` 不在这里做，它是清单第 4 条。
+第 3 条（一次写什么时候算写出去）也记在这个目录，不另建目录。代码结论和这次运行看到的现象在 [ub-cache-discussion.md](ub-cache-discussion.md)。
 
 基线环回见 [../loopback-allow-mmap/](../loopback-allow-mmap/)。
 
