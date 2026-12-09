@@ -5,8 +5,7 @@
  *
  * ioctl layouts match official include/uapi/ub/obmm.h (oe2403sp4 / OLK-6.6)
  * and the already-verified guest/obmm_import_only.c / obmm_unimport.c in
- * ub-qemu-test-lab. No Exp13 constants are baked in as defaults: callers
- * must pass live export / control-plane values on the command line.
+ * ub-qemu-test-lab. Callers must pass live export / control-plane values on the command line.
  *
  * Build on aarch64 Guest:
  *   gcc -O2 -Wall -o obmm_stage3_helper obmm_stage3_helper.c
@@ -108,7 +107,7 @@ static void usage(const char *argv0)
 		"  %s unimport <mem_id>\n"
 		"  %s unexport <mem_id>\n"
 		"\n"
-		"No Exp13 HPA/UBA/tokenid/CNA defaults. Pass live values.\n",
+		"Pass live HPA/UBA/tokenid/CNA values.\n",
 		argv0, argv0, argv0, argv0, argv0, argv0);
 }
 

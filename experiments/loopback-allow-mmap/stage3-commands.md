@@ -139,7 +139,7 @@ gcc -O2 -Wall -o obmm_stage3_helper obmm_stage3_helper.c
 chmod +x stage3_loopback.py obmm_stage3_helper
 ```
 
-**为什么：** export/import/mmap 走已验证的 `/dev/obmm` ioctl；结构与 `ub-qemu-test-lab/guest/obmm_import_only.c` 及官方 `ub/obmm.h` 一致。helper **没有**写死 Exp13 的 UBA/tokenid/CNA/HPA。
+**为什么：** export/import/mmap 走已验证的 `/dev/obmm` ioctl；结构与 `ub-qemu-test-lab/guest/obmm_import_only.c` 及官方 `ub/obmm.h` 一致。
 
 ---
 

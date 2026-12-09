@@ -8,7 +8,7 @@ No real UBFM.
 Flow:
   1) OBMM export 2MiB (ALLOW_MMAP); read live uba / tokenid / size from ioctl.
   2) Read live scna / dest CNA from Guest sysfs (topology for this export run).
-  3) Drive existing ubm_client.py add with those live values (no Exp13 defaults).
+  3) Drive existing ubm_client.py add with those live values.
   4) Import using ONLY the hpa returned by the control plane (never assume
      0x40000000000), plus live tokenid / scna / dcna / size.
   5) mmap, first read, full 2MiB compare against the export side.
@@ -117,7 +117,7 @@ def find_cna(explicit, candidates, label, glob_pat):
         return v
     die(
         "cannot find live %s. Pass --%s explicitly, or ensure sysfs exists "
-        "(tried %s; glob %s -> %s). Stage 3 needs live topology, not Exp13 0x1/0xc."
+        "(tried %s; glob %s -> %s). Stage 3 needs live topology."
         % (label, label, candidates, glob_pat, matches)
     )
 
@@ -268,7 +268,7 @@ def main(argv=None):
     log("socket=%s" % args.socket)
     log("requested export size=0x%x" % size)
 
-    # --- live topology (Guest sysfs); not Exp13 constants ---
+    # --- live topology (Guest sysfs) ---
     scna = find_cna(
         args.scna, SYSFS_SCNA_CANDIDATES, "scna",
         "/sys/devices/ub_bus_controller*/00001/primary_cna",
